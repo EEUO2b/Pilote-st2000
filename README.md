@@ -1,15 +1,17 @@
 # Pilote ST2000
 
+[![Build & Release APK](https://github.com/EEUO2b/Pilote-st2000/actions/workflows/build.yml/badge.svg)](https://github.com/EEUO2b/Pilote-st2000/actions/workflows/build.yml)
+
 Application Android de pilotage d'un pilote automatique Raymarine ST2000 via une passerelle
 NMEA/SeaTalk (TCP ou UDP), avec synchronisation vers la montre Garmin (appli Connect IQ
 « PiloteWatch », projet séparé).
 
 ## Contenu du dépôt
 
-- `PilotST2000/` : code source complet (v1.7).
+- Arborescence Gradle du projet (v1.7) : `app/`, `gradle/`, `settings.gradle.kts`…
 - `PilotST2000_v1.6.zip` : archive de la v1.6 (avant le mode démo). La clé de signature
-  `release-key.jks` n'est pas dans l'arborescence (fichier binaire) : la récupérer depuis
-  l'archive si besoin.
+  `release-key.jks` n'est pas dans l'arborescence (fichier binaire) : elle reste dans
+  cette archive, d'où l'extrait aussi la compilation CI si nécessaire.
 
 ## Mode démo (nouveau en v1.7)
 
@@ -19,8 +21,27 @@ passerelle, donc tout le reste fonctionne à l'identique — y compris le pont v
 Garmin, qui reçoit l'état simulé et dont les commandes agissent dessus. Idéal pour tester
 à terre. Rien n'est envoyé sur le bus SeaTalk tant que le mode démo est actif.
 
-## Compiler
+## Compilation automatique (GitHub Actions)
 
-Ouvrir `PilotST2000/` dans Android Studio (JDK 17), ou `./gradlew assembleRelease`.
-La signature release lit `keystore.properties` (voir `keystore.properties.example`) et
-`release-key.jks`. Sans eux, l'APK est signé avec la clé de debug.
+À chaque push sur `main`, le workflow `.github/workflows/build.yml` exécute les tests
+unitaires, compile les APK (debug + release) et les attache à la release « latest »
+(onglet Releases du dépôt).
+
+Sans configuration, l'APK release est signé avec la clé de debug : il faut alors
+désinstaller l'ancienne version avant de l'installer.
+
+Pour un APK signé avec la clé réelle (installable en mise à jour par-dessus la v1.6) :
+
+1. Settings → Secrets and variables → Actions → New repository secret
+2. Ajouter `STORE_PASSWORD` (mot de passe du keystore) et, s'il diffère,
+   `KEY_PASSWORD` (mot de passe de la clé).
+
+La clé `release-key.jks` est extraite automatiquement de l'archive v1.6 présente dans le
+dépôt ; les mots de passe ne quittent jamais le dépôt.
+
+## Compiler localement
+
+Ouvrir le projet dans Android Studio (JDK 17), ou `gradle assembleRelease`
+(Gradle 8.7 ; le jar du wrapper n'est pas versionné). La signature release lit
+`keystore.properties` (voir `keystore.properties.example`) et `release-key.jks`.
+Sans eux, l'APK est signé avec la clé de debug.

@@ -1,0 +1,84 @@
+name: Build & Release APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Extraire la clé release de l'archive v1.6
+        run: unzip -j -o PilotST2000_v1.6.zip 'PilotST2000/release-key.jks' -d . || echo "release-key.jks absent de l'archive"
+
+      - name: keystore.properties (si secrets configurés)
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$STORE_PASSWORD" ]; then
+            {
+              echo "storeFile=release-key.jks"
+              echo "storePassword=$STORE_PASSWORD"
+              echo "keyAlias=key0"
+              echo "keyPassword=${KEY_PASSWORD:-$STORE_PASSWORD}"
+            } > keystore.properties
+            echo "Signature release avec la clé réelle."
+          else
+            echo "Secrets absents : APK release signé avec la clé de debug."
+          fi
+
+      - name: Tests unitaires + compilation
+        run: gradle testDebugUnitTest assembleDebug assembleRelease
+
+      - name: Renommer les APK
+        run: |
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          cp app/build/outputs/apk/debug/app-debug.apk "PilotST2000-v${VERSION}-debug.apk"
+          cp app/build/outputs/apk/release/app-release.apk "PilotST2000-v${VERSION}-release.apk"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ls -la PilotST2000-*.apk
+
+      - name: Publier la release « latest »
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest \
+            "PilotST2000-v${VERSION}-debug.apk" \
+            "PilotST2000-v${VERSION}-release.apk" \
+            --title "PilotST2000 v${VERSION}" \
+            --latest \
+            --notes "Compilation automatique GitHub Actions (commit ${GITHUB_SHA:0:7}).
+
+          APK release signé avec la clé de debug si les secrets STORE_PASSWORD / KEY_PASSWORD ne sont pas configurés ; dans ce cas, désinstaller l'ancienne version avant d'installer. Avec les secrets configurés, l'APK est signé avec votre clé réelle et s'installe en mise à jour par-dessus la v1.6."
+
+      - name: Archiver les APK (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PilotST2000-APK
+          path: PilotST2000-*.apk
+          retention-days: 30
