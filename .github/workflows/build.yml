@@ -40,14 +40,22 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$STORE_PASSWORD" ]; then
+            ALIAS=$(keytool -list -keystore release-key.jks -storepass "$STORE_PASSWORD" 2>/dev/null \
+              | awk -F, '/PrivateKeyEntry/{gsub(/[ \t]/,"",$1); print $1; exit}')
+            if [ -z "$ALIAS" ]; then
+              echo "::error::STORE_PASSWORD invalide pour release-key.jks (keytool n'a pas pu lister la clé)."
+              exit 1
+            fi
             {
               echo "storeFile=release-key.jks"
               echo "storePassword=$STORE_PASSWORD"
-              echo "keyAlias=key0"
+              echo "keyAlias=$ALIAS"
               echo "keyPassword=${KEY_PASSWORD:-$STORE_PASSWORD}"
             } > keystore.properties
-            echo "Signature release avec la clé réelle."
+            echo "SIGN_MODE=votre clé réelle (installable en mise à jour par-dessus la v1.6)" >> "$GITHUB_ENV"
+            echo "Signature release avec la clé réelle (alias $ALIAS)."
           else
+            echo "SIGN_MODE=la clé de debug (désinstaller l'ancienne version avant d'installer)" >> "$GITHUB_ENV"
             echo "Secrets absents : APK release signé avec la clé de debug."
           fi
 
@@ -74,7 +82,7 @@ jobs:
             --latest \
             --notes "Compilation automatique GitHub Actions (commit ${GITHUB_SHA:0:7}).
 
-          APK release signé avec la clé de debug si les secrets STORE_PASSWORD / KEY_PASSWORD ne sont pas configurés ; dans ce cas, désinstaller l'ancienne version avant d'installer. Avec les secrets configurés, l'APK est signé avec votre clé réelle et s'installe en mise à jour par-dessus la v1.6."
+          APK release signé avec ${SIGN_MODE}."
 
       - name: Archiver les APK (artifact)
         uses: actions/upload-artifact@v4
