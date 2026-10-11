@@ -15,7 +15,7 @@ NMEA/SeaTalk (TCP ou UDP), avec synchronisation vers la montre Garmin (appli Con
 
 ## Mode démo (nouveau en v1.7)
 
-Réglages → Configuration → Mode démo : simule une passerelle complète (pilote, GPS, vent,
+Réglages → Développeur → Mode démo : simule une passerelle complète (pilote, GPS, vent,
 température de l'eau) sans bateau. Les trames sont injectées comme celles d'une vraie
 passerelle, donc tout le reste fonctionne à l'identique — y compris le pont vers la montre
 Garmin, qui reçoit l'état simulé et dont les commandes agissent dessus. Idéal pour tester

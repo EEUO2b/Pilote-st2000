@@ -155,7 +155,7 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
                 if (connected && ui.frame == null) {
                     Text(
                         "Le pilote ne partage pas son état (aucune trame STALK 84 reçue) : mode et cap visé inconnus. " +
-                            "Détail dans Réglages > Configuration > Journal des trames.",
+                            "Détail dans Réglages > Développeur > Journal des trames.",
                         color = pal.inkDim,
                         fontSize = 13.sp,
                     )
@@ -262,17 +262,9 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
             },
             locationGranted = locationGranted,
             onRequestLocation = { requestLocation() },
-            demo = demo,
-            onDemo = vm::setDemo,
-            showLogs = showLogs,
-            onShowLogs = vm::setShowLogs,
             onSave = { host, port, protocol, listenPort ->
                 settingsPage = null
                 vm.saveSettings(host, port, protocol, listenPort)
-            },
-            onJournal = {
-                settingsPage = null
-                showJournal = true
             },
             onBack = { settingsPage = SettingsPage.MENU },
             onDismiss = { settingsPage = null },
@@ -282,6 +274,14 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
             onDevWindSwipe = vm::setDevWindSwipe,
             permanentMode = permanentMode,
             onPermanentMode = { enabled -> if (enabled) requestPermanentMode() else vm.setPermanentMode(false) },
+            demo = demo,
+            onDemo = vm::setDemo,
+            showLogs = showLogs,
+            onShowLogs = vm::setShowLogs,
+            onJournal = {
+                settingsPage = null
+                showJournal = true
+            },
             onBack = { settingsPage = SettingsPage.MENU },
             onDismiss = { settingsPage = null },
         )
@@ -298,7 +298,7 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
     if (showJournal) {
         JournalDialog(vm, onDismiss = {
             showJournal = false
-            settingsPage = SettingsPage.CONFIG
+            settingsPage = SettingsPage.DEVELOPER
         })
     }
 }
@@ -739,9 +739,9 @@ private fun SettingsMenuDialog(onOpen: (SettingsPage) -> Unit, onDismiss: () -> 
             Column {
                 MenuRow("Apparence", "Thème, taille du bloc, boussole") { onOpen(SettingsPage.APPEARANCE) }
                 HorizontalDivider(color = pal.bar)
-                MenuRow("Configuration", "TCP ou UDP, source du GPS, trames") { onOpen(SettingsPage.CONFIG) }
+                MenuRow("Configuration", "TCP ou UDP, source du GPS") { onOpen(SettingsPage.CONFIG) }
                 HorizontalDivider(color = pal.bar)
-                MenuRow("Développeur", "Fonctions expérimentales") { onOpen(SettingsPage.DEVELOPER) }
+                MenuRow("Développeur", "Mode démo, trames, fonctions expérimentales") { onOpen(SettingsPage.DEVELOPER) }
                 HorizontalDivider(color = pal.bar)
                 MenuRow("Montre Garmin", "PiloteWatch sur ta quatix 8") { onOpen(SettingsPage.GARMIN) }
             }
@@ -750,13 +750,18 @@ private fun SettingsMenuDialog(onOpen: (SettingsPage) -> Unit, onDismiss: () -> 
     )
 }
 
-/** Réglages expérimentaux, désactivés par défaut. */
+/** Réglages développeur : mode démo, trames et fonctions expérimentales, désactivées par défaut. */
 @Composable
 private fun DeveloperDialog(
     devWindSwipe: Boolean,
     onDevWindSwipe: (Boolean) -> Unit,
     permanentMode: Boolean,
     onPermanentMode: (Boolean) -> Unit,
+    demo: Boolean,
+    onDemo: (Boolean) -> Unit,
+    showLogs: Boolean,
+    onShowLogs: (Boolean) -> Unit,
+    onJournal: () -> Unit,
     onBack: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -764,7 +769,41 @@ private fun DeveloperDialog(
         onDismissRequest = onDismiss,
         title = { Text("Développeur") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SectionTitle("Mode démo")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Données simulées (pilote, GPS, vent)",
+                        color = pal.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = demo, onCheckedChange = onDemo)
+                }
+                Text(
+                    "Simule une passerelle complète : le pilote répond aux commandes, le cap et la vitesse "
+                        + "évoluent, le vent tourne doucement — de quoi tester l'appli et la montre Garmin sans "
+                        + "être sur le bateau. Rien n'est envoyé sur le bus SeaTalk tant que le mode démo est actif.",
+                    color = pal.inkDim,
+                    fontSize = 13.sp,
+                )
+
+                HorizontalDivider(color = pal.bar)
+                SectionTitle("Trames")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Messages de diagnostic sur l'écran principal",
+                        color = pal.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = showLogs, onCheckedChange = onShowLogs)
+                }
+                TextButton(onClick = onJournal) { Text("Journal des trames") }
+
+                HorizontalDivider(color = pal.bar)
+                SectionTitle("Fonctions expérimentales")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Vent en balayage sur l'écran d'accueil",
@@ -919,9 +958,9 @@ private fun AppearanceDialog(
 }
 
 /**
- * Configuration : connexion à la passerelle (TCP ou UDP), source du GPS, trames.
- * Le choix du GPS et l'interrupteur des trames s'appliquent tout de suite ; la connexion
- * à la passerelle s'applique avec « Enregistrer ».
+ * Configuration : connexion à la passerelle (TCP ou UDP) et source du GPS.
+ * Le choix du GPS s'applique tout de suite ; la connexion à la passerelle s'applique
+ * avec « Enregistrer ».
  */
 @Composable
 private fun ConfigDialog(
@@ -930,12 +969,7 @@ private fun ConfigDialog(
     onGpsSource: (GpsSource) -> Unit,
     locationGranted: Boolean,
     onRequestLocation: () -> Unit,
-    demo: Boolean,
-    onDemo: (Boolean) -> Unit,
-    showLogs: Boolean,
-    onShowLogs: (Boolean) -> Unit,
     onSave: (String, Int, Protocol, Int) -> Unit,
-    onJournal: () -> Unit,
     onBack: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1020,35 +1054,6 @@ private fun ConfigDialog(
                     }
                 }
 
-                HorizontalDivider(color = pal.bar)
-                SectionTitle("Mode démo")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Données simulées (pilote, GPS, vent)",
-                        color = pal.ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(checked = demo, onCheckedChange = onDemo)
-                }
-                Text(
-                    "Simule une passerelle complète : le pilote répond aux commandes, le cap et la vitesse "
-                        + "évoluent, le vent tourne doucement — de quoi tester l'appli et la montre Garmin sans "
-                        + "être sur le bateau. Rien n'est envoyé sur le bus SeaTalk tant que le mode démo est actif.",
-                    color = pal.inkDim,
-                    fontSize = 13.sp,
-                )
-
-                HorizontalDivider(color = pal.bar)
-                SectionTitle("Trames")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Messages de diagnostic sur l'écran principal",
-                        color = pal.ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(checked = showLogs, onCheckedChange = onShowLogs)
-                }
-                TextButton(onClick = onJournal) { Text("Journal des trames") }
             }
         },
         confirmButton = {
