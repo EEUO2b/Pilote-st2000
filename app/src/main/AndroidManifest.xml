@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Seulement pour la source « GPS du téléphone » (réglage optionnel). -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- Mode permanent (Réglages → Développeur) : service de premier plan qui garde la connexion à
+         la passerelle et le pont Garmin actifs une fois l'appli fermée. CHANGE_NETWORK_STATE est le
+         prérequis le plus simple pour le type de service "connectedDevice" sur Android 14+ (pas de
+         demande d'autorisation à l'utilisateur, contrairement aux permissions Bluetooth). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- Requis à partir d'Android 13 pour afficher la notification du mode permanent. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Requis à partir d'Android 11 pour que le Connect IQ Mobile SDK puisse détecter et parler à
+         Garmin Connect Mobile (voir GarminBridge.kt), sans quoi le pont vers la montre reste bloqué
+         sur « introuvable » même quand l'appli est bien installée. -->
+    <queries>
+        <package android:name="com.garmin.android.apps.connectmobile" />
+    </queries>
+
+    <application
+        android:name=".PiloteApp"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Autopilot">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Mode permanent : voir PilotForegroundService.kt et Réglages → Développeur. -->
+        <service
+            android:name=".PilotForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+    </application>
+
+</manifest>

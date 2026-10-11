@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Autopilot" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF0D1B26</item>
+        <item name="android:statusBarColor">#FF0D1B26</item>
+        <item name="android:navigationBarColor">#FF0D1B26</item>
+    </style>
+</resources>

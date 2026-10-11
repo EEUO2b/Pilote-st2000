@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Autopilot" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFEEF2F5</item>
+        <item name="android:statusBarColor">#FFEEF2F5</item>
+        <item name="android:navigationBarColor">#FFEEF2F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

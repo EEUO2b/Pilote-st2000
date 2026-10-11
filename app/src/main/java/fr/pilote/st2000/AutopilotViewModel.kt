@@ -1,0 +1,630 @@
+package fr.pilote.st2000
+
+import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketAddress
+import java.net.SocketTimeoutException
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
+
+enum class Link { CONNECTING, CONNECTED, DISCONNECTED }
+
+enum class Protocol { TCP, UDP }
+
+data class UiState(
+    val host: String,
+    val port: Int,
+    val protocol: Protocol,
+    /** Port local d'écoute, utilisé seulement en UDP. */
+    val listenPort: Int,
+    val link: Link = Link.DISCONNECTED,
+    val frame: PilotFrame? = null,
+    val lastFrameAt: Long = 0L,
+    val lastRx: String = "",
+    val lastTx: String = "",
+    val error: String? = null,
+    /** Mode démo : données simulées, aucune liaison réelle avec une passerelle. */
+    val demo: Boolean = false,
+    /** Meilleur cap disponible (compas du pilote ou NMEA) et son origine. */
+    val compass: Int? = null,
+    val compassKind: CompassKind = CompassKind.PILOT,
+    val compassAt: Long = 0L,
+    /** Route et vitesse fond issues du GPS (phrases NMEA RMC / VTG). */
+    val gps: GpsData? = null,
+    /** Vent apparent (phrases NMEA MWV/VWR, ou datagrammes SeaTalk 10/11 en secours). */
+    val windApparent: WindData? = null,
+    /** Vent réel : reçu directement (NMEA MWV/VWT) si la passerelle le fournit, sinon calculé. */
+    val windTrue: WindData? = null,
+    /** Température de l'eau en °C (phrase NMEA MTW). */
+    val waterTemp: Double? = null,
+    val waterTempAt: Long = 0L,
+)
+
+class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = app.getSharedPreferences("gateway", Context.MODE_PRIVATE)
+
+    private val _ui = MutableStateFlow(loadState())
+    val ui: StateFlow<UiState> = _ui
+
+    private val _theme = MutableStateFlow(loadTheme())
+    val themeMode: StateFlow<ThemeMode> = _theme
+
+    /** Affichage des messages de diagnostic (dernier envoi, état du pilote non partagé) sur l'écran principal. */
+    private val _showLogs = MutableStateFlow(prefs.getBoolean("showLogs", true))
+    val showLogs: StateFlow<Boolean> = _showLogs
+
+    /** Affichage de la boussole (sinon le cap s'affiche en grands chiffres) et sa taille relative (1,0 = normale). */
+    private val _showCompass = MutableStateFlow(prefs.getBoolean("showCompass", true))
+    val showCompass: StateFlow<Boolean> = _showCompass
+    private val _compassScale = MutableStateFlow(prefs.getFloat("compassScale", 1f).coerceIn(0.5f, 1.4f))
+    val compassScale: StateFlow<Float> = _compassScale
+
+    /** Taille de tout le bloc d'instruments (boussole, cap, vitesse, légende) : 1,0 = normale. */
+    private val _blockScale = MutableStateFlow(prefs.getFloat("blockScale", 1f).coerceIn(0.7f, 1.5f))
+    val blockScale: StateFlow<Float> = _blockScale
+
+    /**
+     * Option développeur (désactivée par défaut) : permet de faire glisser le bloc principal pour
+     * remplacer la boussole par la rose des vents et la vitesse du bateau. N'affecte pas l'écran
+     * principal par défaut.
+     */
+    private val _devWindSwipe = MutableStateFlow(prefs.getBoolean("devWindSwipe", false))
+    val devWindSwipe: StateFlow<Boolean> = _devWindSwipe
+
+    /** Synchronisation avec une montre Garmin (PiloteWatch), désactivée par défaut. Voir GarminBridge.kt. */
+    private val garminBridge = GarminBridge(
+        app = app,
+        onCommand = { cmd -> send(cmd) },
+        onTack = { toPort -> tack(toPort) },
+    )
+    val garminStatus: StateFlow<GarminStatus> = garminBridge.status
+    private val _garminEnabled = MutableStateFlow(prefs.getBoolean("garminEnabled", false))
+    val garminEnabled: StateFlow<Boolean> = _garminEnabled
+
+    /**
+     * Mode permanent (Réglages → Développeur), désactivé par défaut : démarre/arrête
+     * PilotForegroundService, qui garde cette même instance de ViewModel (donc la connexion à la
+     * passerelle et le pont Garmin) active même l'appli fermée, avec une notification visible en
+     * permanence — contrainte Android pour tout service de premier plan, pas un choix de présentation.
+     */
+    private val _permanentMode = MutableStateFlow(prefs.getBoolean("permanentMode", false))
+    val permanentMode: StateFlow<Boolean> = _permanentMode
+
+    /**
+     * Mode démo (Réglages → Configuration) : simule une passerelle complète — pilote ST2000,
+     * GPS, anémomètre, sonde de température — sans bateau. Les trames sont injectées comme si
+     * elles venaient d'une vraie passerelle (via handleLine), donc tout le reste fonctionne à
+     * l'identique : écran, journal des trames, montre Garmin. Les commandes modifient l'état
+     * simulé au lieu d'être envoyées sur le bus.
+     */
+    private val _demo = MutableStateFlow(prefs.getBoolean("demo", false))
+    val demo: StateFlow<Boolean> = _demo
+    private val demoSimulator = DemoSimulator { line -> handleLine(line) }
+
+    /** Source de la vitesse et de la route fond : trames NMEA de la passerelle ou GPS interne du téléphone. */
+    private val _gpsSource = MutableStateFlow(loadGpsSource())
+    val gpsSource: StateFlow<GpsSource> = _gpsSource
+
+    private val phoneGps = PhoneGps(app) { gps -> _ui.update { it.copy(gps = gps) } }
+    private val _locationGranted = MutableStateFlow(phoneGps.hasPermission())
+    val locationGranted: StateFlow<Boolean> = _locationGranted
+    private var foreground = false
+
+    // Fragments du vent apparent reçus séparément en SeaTalk brut (datagramme 10 = angle, 11 = vitesse),
+    // à combiner. Non utilisés si la passerelle traduit déjà le vent en phrases NMEA (MWV/VWR).
+    private var stalkWindAngle: Double? = null
+    private var stalkWindSpeed: Double? = null
+
+    // Journal de diagnostic : dernière trame reçue de chaque type, et dernières commandes envoyées.
+    private val rxByType = LinkedHashMap<String, String>()
+    private var lastRxEmit = 0L
+    private val _rxTypes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val rxTypes: StateFlow<Map<String, String>> = _rxTypes
+    private val _txLog = MutableStateFlow<List<String>>(emptyList())
+    val txLog: StateFlow<List<String>> = _txLog
+
+    private var job: Job? = null
+
+    @Volatile
+    private var tcpSocket: Socket? = null
+
+    @Volatile
+    private var udpSocket: DatagramSocket? = null
+
+    /** Fonction d'envoi de la liaison active (TCP ou UDP), null si aucune liaison. */
+    @Volatile
+    private var sender: ((ByteArray) -> Unit)? = null
+    private val writeLock = Any()
+
+    init {
+        connect()
+        if (_garminEnabled.value) {
+            garminBridge.setEnabled(true)
+        }
+        if (_permanentMode.value) {
+            PilotForegroundService.start(getApplication<Application>())
+        }
+    }
+
+    private fun loadState(): UiState {
+        val port = prefs.getInt("port", DEFAULT_PORT)
+        val protocol = runCatching { Protocol.valueOf(prefs.getString("protocol", "TCP") ?: "TCP") }
+            .getOrDefault(Protocol.TCP)
+        return UiState(
+            host = prefs.getString("host", DEFAULT_HOST) ?: DEFAULT_HOST,
+            port = port,
+            protocol = protocol,
+            listenPort = prefs.getInt("listenPort", port),
+        )
+    }
+
+    private fun loadTheme(): ThemeMode =
+        runCatching { ThemeMode.valueOf(prefs.getString("theme", "SYSTEM") ?: "SYSTEM") }
+            .getOrDefault(ThemeMode.SYSTEM)
+
+    fun setShowCompass(show: Boolean) {
+        prefs.edit().putBoolean("showCompass", show).apply()
+        _showCompass.value = show
+    }
+
+    private fun loadGpsSource(): GpsSource =
+        runCatching { GpsSource.valueOf(prefs.getString("gpsSource", "NMEA") ?: "NMEA") }
+            .getOrDefault(GpsSource.NMEA)
+
+    fun setGpsSource(source: GpsSource) {
+        prefs.edit().putString("gpsSource", source.name).apply()
+        _gpsSource.value = source
+        _ui.update { it.copy(gps = null) }
+        refreshPhoneGps()
+    }
+
+    /** Appelé quand l'appli passe au premier plan ou en arrière-plan : le GPS du téléphone ne tourne qu'au premier plan. */
+    fun setForeground(isForeground: Boolean) {
+        foreground = isForeground
+        refreshPhoneGps()
+    }
+
+    /** Démarre ou arrête le GPS du téléphone selon la source choisie, l'autorisation et l'état de l'appli. */
+    fun refreshPhoneGps() {
+        _locationGranted.value = phoneGps.hasPermission()
+        if (foreground && _gpsSource.value == GpsSource.PHONE) phoneGps.start() else phoneGps.stop()
+    }
+
+    fun setBlockScale(scale: Float) {
+        val v = scale.coerceIn(0.7f, 1.5f)
+        prefs.edit().putFloat("blockScale", v).apply()
+        _blockScale.value = v
+    }
+
+    fun setCompassScale(scale: Float) {
+        val v = scale.coerceIn(0.5f, 1.4f)
+        prefs.edit().putFloat("compassScale", v).apply()
+        _compassScale.value = v
+    }
+
+    fun setShowLogs(show: Boolean) {
+        prefs.edit().putBoolean("showLogs", show).apply()
+        _showLogs.value = show
+    }
+
+    /** Active ou coupe le mode démo ; recâble la liaison (simulateur ou passerelle réelle). */
+    fun setDemo(enabled: Boolean) {
+        prefs.edit().putBoolean("demo", enabled).apply()
+        _demo.value = enabled
+        _ui.update { it.copy(demo = enabled, frame = null, lastFrameAt = 0L, error = null) }
+        connect()
+    }
+
+    fun setDevWindSwipe(enabled: Boolean) {
+        prefs.edit().putBoolean("devWindSwipe", enabled).apply()
+        _devWindSwipe.value = enabled
+    }
+
+    fun setGarminEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("garminEnabled", enabled).apply()
+        _garminEnabled.value = enabled
+        garminBridge.setEnabled(enabled)
+    }
+
+    fun setPermanentMode(enabled: Boolean) {
+        prefs.edit().putBoolean("permanentMode", enabled).apply()
+        _permanentMode.value = enabled
+        val app = getApplication<Application>()
+        if (enabled) {
+            PilotForegroundService.start(app)
+        } else {
+            PilotForegroundService.stop(app)
+        }
+    }
+
+    fun setTheme(mode: ThemeMode) {
+        prefs.edit().putString("theme", mode.name).apply()
+        _theme.value = mode
+    }
+
+    fun saveSettings(host: String, port: Int, protocol: Protocol, listenPort: Int) {
+        prefs.edit()
+            .putString("host", host)
+            .putInt("port", port)
+            .putString("protocol", protocol.name)
+            .putInt("listenPort", listenPort)
+            .apply()
+        _ui.update {
+            it.copy(
+                host = host,
+                port = port,
+                protocol = protocol,
+                listenPort = listenPort,
+                frame = null,
+                lastFrameAt = 0L,
+                lastRx = "",
+                error = null,
+                compass = null,
+                gps = null,
+                windApparent = null,
+                windTrue = null,
+                waterTemp = null,
+                waterTempAt = 0L,
+            )
+        }
+        stalkWindAngle = null
+        stalkWindSpeed = null
+        synchronized(rxByType) { rxByType.clear() }
+        _rxTypes.value = emptyMap()
+        connect()
+    }
+
+    fun send(cmd: PilotCommand) {
+        tackJob?.cancel()
+        if (_demo.value) {
+            demoSend(cmd)
+        } else {
+            transmit(cmd.label, SeaTalkCodec.toStalk(cmd.datagram))
+        }
+    }
+
+    /** Commande en mode démo : appliquée à l'état simulé, journalisée comme un vrai envoi. */
+    private fun demoSend(cmd: PilotCommand) {
+        demoSimulator.command(cmd)
+        logTx(cmd.label, SeaTalkCodec.toStalk(cmd.datagram) + "  (démo)")
+    }
+
+    /** Journalise un envoi sur l'écran (lastTx) et dans le journal des trames. */
+    private fun logTx(label: String, sentence: String) {
+        _ui.update { it.copy(lastTx = "$label  $sentence", error = null) }
+        val stamp = LocalTime.now().format(TIME_FORMAT)
+        _txLog.update { listOf("$stamp  $label  $sentence") + it.take(14) }
+    }
+
+    private var tackJob: Job? = null
+
+    /**
+     * Virement de bord (depuis la montre, voir GarminBridge.kt) : il n'existe pas de commande
+     * SeaTalk native confirmée pour un virement direct de 90° en un seul datagramme (non
+     * documentée dans la référence SeaTalk utilisée pour ce projet). Neuf envois de ±10° à la
+     * suite, espacés d'une courte pause, reproduisent le même virement avec des commandes déjà
+     * éprouvées sur ce pilote. N'importe quelle autre commande (bouton de l'écran, ou un autre
+     * appui sur la montre) annule la suite en cours via send(), pour que Standby par exemple
+     * arrête bien le virement tout de suite plutôt que de laisser filer les envois restants.
+     */
+    fun tack(toPort: Boolean) {
+        tackJob?.cancel()
+        tackJob = viewModelScope.launch {
+            val step = if (toPort) PilotCommand.MINUS_10 else PilotCommand.PLUS_10
+            repeat(9) {
+                if (_demo.value) demoSend(step) else transmit(step.label, SeaTalkCodec.toStalk(step.datagram))
+                delay(150)
+            }
+        }
+    }
+
+    /**
+     * Envoi d'une trame saisie à la main (diagnostic). Si la phrase commence par '$' et n'a pas de
+     * checksum, il est ajouté.
+     */
+    fun sendRaw(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        val sentence =
+            if (t.startsWith("$") && !t.contains('*')) {
+                t + "*" + "%02X".format(SeaTalkCodec.checksum(t.substring(1)))
+            } else {
+                t
+            }
+        if (_demo.value) {
+            logTx("Libre", sentence + "  (démo, non envoyée)")
+            return
+        }
+        transmit("Libre", sentence)
+    }
+
+    private fun transmit(label: String, sentence: String) {
+        val payload = (sentence + "\r\n").toByteArray(Charsets.US_ASCII)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val tx = sender
+                if (tx == null) {
+                    _ui.update { it.copy(error = "Non connecté : commande non envoyée") }
+                    return@launch
+                }
+                synchronized(writeLock) { tx(payload) }
+                _ui.update { it.copy(lastTx = label + "  " + sentence, error = null) }
+                val stamp = LocalTime.now().format(TIME_FORMAT)
+                _txLog.update { listOf("$stamp  $label  $sentence") + it.take(14) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = "Envoi impossible : " + (e.message ?: e.javaClass.simpleName)) }
+            }
+        }
+    }
+
+    private fun connect() {
+        job?.cancel()
+        stopTransport()
+        if (_demo.value) {
+            // Mode démo : pas de socket, le simulateur injecte les trames via handleLine().
+            _ui.update { it.copy(link = Link.CONNECTED, error = null) }
+            demoSimulator.start(viewModelScope)
+            return
+        }
+        demoSimulator.stop()
+        job = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val st = _ui.value
+                try {
+                    _ui.update { it.copy(link = Link.CONNECTING) }
+                    when (st.protocol) {
+                        Protocol.TCP -> runTcp(st.host, st.port)
+                        Protocol.UDP -> runUdp(st.host, st.port, st.listenPort)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (isActive) {
+                        _ui.update { it.copy(error = e.message ?: e.javaClass.simpleName) }
+                    }
+                }
+                if (!isActive) break
+                _ui.update { it.copy(link = Link.DISCONNECTED) }
+                delay(2_000)
+            }
+        }
+    }
+
+    /** Liaison TCP : se connecte à la passerelle et lit les lignes reçues jusqu'à coupure. */
+    private fun CoroutineScope.runTcp(host: String, port: Int) {
+        val sock = openTcpSocket(host, port)
+        try {
+            tcpSocket = sock
+            val out = sock.getOutputStream()
+            sender = { bytes ->
+                out.write(bytes)
+                out.flush()
+            }
+            _ui.update { it.copy(link = Link.CONNECTED, error = null) }
+            val reader = sock.getInputStream().bufferedReader(Charsets.US_ASCII)
+            while (isActive) {
+                val line = reader.readLine() ?: break
+                handleLine(line)
+            }
+        } finally {
+            if (tcpSocket === sock) {
+                tcpSocket = null
+                sender = null
+            }
+            try {
+                sock.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Liaison UDP : écoute sur [listenPort] (trames envoyées par la passerelle vers le téléphone,
+     * en unicast ou en broadcast) et envoie les commandes depuis la même socket vers [host]:[port].
+     * Si [host] est vide, les commandes sont envoyées à la dernière adresse ayant émis une trame.
+     */
+    private fun CoroutineScope.runUdp(host: String, port: Int, listenPort: Int) {
+        // Force le trafic de l'appli sur le Wi-Fi, même si celui-ci n'a pas d'accès Internet.
+        val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+        findWifi(cm)?.let { cm.bindProcessToNetwork(it) }
+
+        val fixedDest: InetAddress? = if (host.isNotBlank()) InetAddress.getByName(host) else null
+        var learnedDest: InetAddress? = null
+
+        val ds = DatagramSocket(null as SocketAddress?)
+        try {
+            ds.reuseAddress = true
+            ds.broadcast = true
+            ds.bind(InetSocketAddress(listenPort))
+            ds.soTimeout = 1_000
+            udpSocket = ds
+            sender = { bytes ->
+                val dest = fixedDest ?: learnedDest
+                    ?: throw IOException("Adresse de la passerelle inconnue : aucune trame reçue pour l'instant")
+                ds.send(DatagramPacket(bytes, bytes.size, dest, port))
+            }
+            _ui.update { it.copy(link = Link.CONNECTED, error = null) }
+
+            val buf = ByteArray(2048)
+            val packet = DatagramPacket(buf, buf.size)
+            while (isActive) {
+                try {
+                    packet.length = buf.size
+                    ds.receive(packet)
+                    learnedDest = packet.address
+                    String(packet.data, 0, packet.length, Charsets.US_ASCII)
+                        .lineSequence()
+                        .filter { it.isNotBlank() }
+                        .forEach { handleLine(it) }
+                } catch (_: SocketTimeoutException) {
+                    // Aucune trame pendant 1 s : on reboucle pour rester réactif à l'annulation.
+                }
+            }
+        } finally {
+            if (udpSocket === ds) {
+                udpSocket = null
+                sender = null
+            }
+            ds.close()
+        }
+    }
+
+    /** Clé de regroupement du journal : `STALK 84`, `\$GPRMC`, etc. */
+    private fun lineKey(line: String): String {
+        val parts = line.trim().substringBefore('*').split(',')
+        val head = parts[0].ifBlank { "?" }
+        return if (head == "\$STALK" && parts.size > 1) "STALK " + parts[1].uppercase() else head.take(12)
+    }
+
+    private fun handleLine(line: String) {
+        val now = System.currentTimeMillis()
+        synchronized(rxByType) {
+            rxByType[lineKey(line)] = line.trim().take(120)
+            if (now - lastRxEmit > 500) {
+                lastRxEmit = now
+                _rxTypes.value = rxByType.toSortedMap()
+            }
+        }
+        val stalk = SeaTalkCodec.parseStalk(line)
+        val frame = stalk?.let { SeaTalkCodec.decodePilotFrame(it) }
+        val pilotHeading = frame?.heading ?: stalk?.let { SeaTalkCodec.decodeHeading9C(it) }
+        val nmea = if (stalk == null) Nmea.parse(line) else null
+
+        // Vent apparent en SeaTalk brut (datagrammes 10/11), reçus en deux trames séparées à combiner.
+        // Ignoré dès que des phrases NMEA de vent arrivent (celles-ci sont prioritaires, voir plus bas).
+        stalk?.let { SeaTalkCodec.decodeApparentWindAngle(it) }?.let { stalkWindAngle = it }
+        stalk?.let { SeaTalkCodec.decodeApparentWindSpeed(it) }?.let { stalkWindSpeed = it }
+        val stalkWind: WindUpdate? = if (stalk != null && (stalk.getOrNull(0) == 0x10 || stalk.getOrNull(0) == 0x11)) {
+            val a = stalkWindAngle
+            val s = stalkWindSpeed
+            if (a != null && s != null) WindUpdate(a, s, apparent = true) else null
+        } else {
+            null
+        }
+
+        _ui.update { st ->
+            var n = st.copy(lastRx = line.take(90))
+            if (frame != null) n = n.copy(frame = frame, lastFrameAt = now)
+            if (pilotHeading != null) {
+                n = n.copy(compass = pilotHeading, compassKind = CompassKind.PILOT, compassAt = now)
+            }
+            when (nmea) {
+                is GpsUpdate -> {
+                    // Ignoré quand la source choisie est le GPS du téléphone.
+                    if (_gpsSource.value == GpsSource.NMEA) {
+                        n = n.copy(gps = GpsData(nmea.cog?.roundToInt()?.mod(360), nmea.sog, now, nmea.valid))
+                    }
+                }
+                is HeadingUpdate -> {
+                    // Le compas du pilote reste prioritaire tant qu'il partage son cap.
+                    val pilotFresh = n.compassKind == CompassKind.PILOT && now - n.compassAt < 5_000
+                    if (!pilotFresh) {
+                        n = n.copy(
+                            compass = nmea.degrees.roundToInt().mod(360),
+                            compassKind = if (nmea.magnetic) CompassKind.NMEA_MAG else CompassKind.NMEA_TRUE,
+                            compassAt = now,
+                        )
+                    }
+                }
+                is WindUpdate -> {
+                    val w = WindData(nmea.angleDeg.roundToInt().mod(360), nmea.speedKnots, now)
+                    n = if (nmea.apparent) n.copy(windApparent = w) else n.copy(windTrue = w)
+                }
+                is WaterTempUpdate -> n = n.copy(waterTemp = nmea.celsius, waterTempAt = now)
+                null -> Unit
+            }
+            // Vent apparent en SeaTalk brut : seulement si aucune phrase NMEA de vent n'est arrivée pour cette ligne.
+            if (nmea !is WindUpdate && stalkWind != null) {
+                n = n.copy(windApparent = WindData(stalkWind.angleDeg.roundToInt().mod(360), stalkWind.speedKnots, now))
+            }
+            // Vent réel calculé si aucune valeur directe (MWV/VWT) récente n'est disponible.
+            val currentTrue = n.windTrue
+            val trueFresh = currentTrue != null && !currentTrue.computed && now - currentTrue.at < 8_000
+            if (!trueFresh) {
+                val wa = n.windApparent
+                val waAngle = wa?.angleDeg
+                val waSpeed = wa?.speedKnots
+                val boatSpeed = n.gps?.takeIf { now - it.at < 10_000 }?.sog
+                n = if (wa != null && waAngle != null && waSpeed != null && now - wa.at < 8_000 && boatSpeed != null) {
+                    val (angle, speed) = WindMath.trueWind(waAngle.toDouble(), waSpeed, boatSpeed)
+                    n.copy(windTrue = WindData(angle.roundToInt().mod(360), speed, now, computed = true))
+                } else if (currentTrue?.computed == true) {
+                    n.copy(windTrue = null)
+                } else {
+                    n
+                }
+            }
+            n
+        }
+        garminBridge.pushStatus(_ui.value, now)
+    }
+    private fun findWifi(cm: ConnectivityManager): Network? =
+        cm.allNetworks.firstOrNull { network ->
+            cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+
+    /**
+     * Ouvre la socket TCP en la forçant sur le Wi-Fi : sans cela, Android peut router le trafic
+     * vers la 4G/5G quand le Wi-Fi de la passerelle n'a pas d'accès Internet.
+     */
+    private fun openTcpSocket(host: String, port: Int): Socket {
+        val cm = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+        val wifi = findWifi(cm)
+        val s: Socket = wifi?.socketFactory?.createSocket() ?: Socket()
+        s.tcpNoDelay = true
+        s.soTimeout = 30_000
+        s.connect(InetSocketAddress(host, port), 3_000)
+        return s
+    }
+
+    private fun stopTransport() {
+        sender = null
+        try {
+            tcpSocket?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            udpSocket?.close()
+        } catch (_: Exception) {
+        }
+        tcpSocket = null
+        udpSocket = null
+    }
+
+    override fun onCleared() {
+        phoneGps.stop()
+        job?.cancel()
+        stopTransport()
+        demoSimulator.stop()
+        garminBridge.setEnabled(false)
+    }
+
+    companion object {
+        const val DEFAULT_HOST = "192.168.1.1"
+        const val DEFAULT_PORT = 2000
+        private val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+    }
+}

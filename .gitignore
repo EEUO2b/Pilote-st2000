@@ -1,0 +1,11 @@
+# Secrets de signature : ne jamais publier
+keystore.properties
+*.jks
+*.keystore
+
+# Fichiers générés
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
