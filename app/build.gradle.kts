@@ -21,8 +21,8 @@ android {
         applicationId = "fr.pilote.st2000"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "1.7"
+        versionCode = 16
+        versionName = "1.8"
     }
 
     signingConfigs {

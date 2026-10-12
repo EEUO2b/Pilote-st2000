@@ -82,6 +82,7 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
     val compassScale by vm.compassScale.collectAsState()
     val blockScale by vm.blockScale.collectAsState()
     val devWindSwipe by vm.devWindSwipe.collectAsState()
+    val devTackButtons by vm.devTackButtons.collectAsState()
     val garminEnabled by vm.garminEnabled.collectAsState()
     val demo by vm.demo.collectAsState()
     val garminStatus by vm.garminStatus.collectAsState()
@@ -109,6 +110,7 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
     var settingsPage by remember { mutableStateOf<SettingsPage?>(null) }
     var showJournal by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<PilotCommand?>(null) }
+    var pendingTack by remember { mutableStateOf<Boolean?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -149,6 +151,12 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CommandButton("Track", pal.track, canTrack, Modifier.weight(1f)) { pending = PilotCommand.TRACK }
                 CommandButton("Wind", pal.wind, linkOk, Modifier.weight(1f)) { pending = PilotCommand.VANE }
+            }
+            if (devTackButtons) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CommandButton("Vir. gauche", pal.port, linkOk, Modifier.weight(1f)) { pendingTack = true }
+                    CommandButton("Vir. droite", pal.starboard, linkOk, Modifier.weight(1f)) { pendingTack = false }
+                }
             }
             ui.error?.let { Text(it, color = pal.port, fontSize = 13.sp) }
             if (showLogs) {
@@ -236,6 +244,29 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
         )
     }
 
+    pendingTack?.let { toPort ->
+        AlertDialog(
+            onDismissRequest = { pendingTack = null },
+            title = { Text(if (toPort) "Virer à gauche ?" else "Virer à droite ?") },
+            text = {
+                Text(
+                    "Le pilote vire progressivement de 90° " +
+                        (if (toPort) "à gauche (bâbord)" else "à droite (tribord)") +
+                        ", la même séquence que celle déclenchée depuis la montre Garmin. " +
+                        "N'importe quelle autre commande (Standby, ±1°, ±10°…) interrompt le virement.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingTack = null
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    vm.tack(toPort)
+                }) { Text("Virer") }
+            },
+            dismissButton = { TextButton(onClick = { pendingTack = null }) { Text("Annuler") } },
+        )
+    }
+
     when (settingsPage) {
         SettingsPage.MENU -> SettingsMenuDialog(
             onOpen = { settingsPage = it },
@@ -272,6 +303,8 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
         SettingsPage.DEVELOPER -> DeveloperDialog(
             devWindSwipe = devWindSwipe,
             onDevWindSwipe = vm::setDevWindSwipe,
+            devTackButtons = devTackButtons,
+            onDevTackButtons = vm::setDevTackButtons,
             permanentMode = permanentMode,
             onPermanentMode = { enabled -> if (enabled) requestPermanentMode() else vm.setPermanentMode(false) },
             demo = demo,
@@ -755,6 +788,8 @@ private fun SettingsMenuDialog(onOpen: (SettingsPage) -> Unit, onDismiss: () -> 
 private fun DeveloperDialog(
     devWindSwipe: Boolean,
     onDevWindSwipe: (Boolean) -> Unit,
+    devTackButtons: Boolean,
+    onDevTackButtons: (Boolean) -> Unit,
     permanentMode: Boolean,
     onPermanentMode: (Boolean) -> Unit,
     demo: Boolean,
@@ -817,6 +852,23 @@ private fun DeveloperDialog(
                         "vents (apparent et réel) et la vitesse du bateau, sans quitter l'écran principal. " +
                         "Le contrôle du pilote ne bouge pas. Fonction expérimentale : la taille du bloc ne " +
                         "s'adapte plus automatiquement à l'espace disponible en paysage tant qu'elle est active.",
+                    color = pal.inkDim,
+                    fontSize = 13.sp,
+                )
+                HorizontalDivider(color = pal.bar)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Boutons de virement à l'écran principal",
+                        color = pal.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = devTackButtons, onCheckedChange = onDevTackButtons)
+                }
+                Text(
+                    "Ajoute deux boutons « Vir. gauche » et « Vir. droite » aux commandes du pilote : " +
+                        "virement de bord de 90° en neuf envois de ±10°, la même séquence que celle " +
+                        "déclenchée depuis la montre Garmin. Une confirmation est demandée avant de " +
+                        "virer, et toute autre commande (Standby, ±1°…) interrompt le virement.",
                     color = pal.inkDim,
                     fontSize = 13.sp,
                 )

@@ -8,7 +8,7 @@ NMEA/SeaTalk (TCP ou UDP), avec synchronisation vers la montre Garmin (appli Con
 
 ## Contenu du dépôt
 
-- Arborescence Gradle du projet (v1.7) : `app/`, `gradle/`, `settings.gradle.kts`…
+- Arborescence Gradle du projet (v1.8) : `app/`, `gradle/`, `settings.gradle.kts`…
 - `PilotST2000_v1.6.zip` : archive de la v1.6 (avant le mode démo). La clé de signature
   `release-key.jks` n'est pas dans l'arborescence (fichier binaire) : elle reste dans
   cette archive, d'où l'extrait aussi la compilation CI si nécessaire.
@@ -20,6 +20,14 @@ température de l'eau) sans bateau. Les trames sont injectées comme celles d'un
 passerelle, donc tout le reste fonctionne à l'identique — y compris le pont vers la montre
 Garmin, qui reçoit l'état simulé et dont les commandes agissent dessus. Idéal pour tester
 à terre. Rien n'est envoyé sur le bus SeaTalk tant que le mode démo est actif.
+
+## Fonctions expérimentales
+
+- **Boutons de virement** (Réglages → Développeur) : ajoute « Vir. gauche » et « Vir. droite »
+  à l'écran principal — virement de bord de 90° identique à celui déclenché depuis la montre
+  Garmin (neuf envois de ±10°), avec demande de confirmation avant d'agir. Fonctionne aussi
+  en mode démo.
+- Vent en balayage et mode permanent : voir l'écran Développeur.
 
 ## Compilation automatique (GitHub Actions)
 

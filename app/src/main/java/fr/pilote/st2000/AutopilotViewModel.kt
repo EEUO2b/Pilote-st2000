@@ -94,6 +94,10 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     private val _devWindSwipe = MutableStateFlow(prefs.getBoolean("devWindSwipe", false))
     val devWindSwipe: StateFlow<Boolean> = _devWindSwipe
 
+    /** Option développeur (désactivée par défaut) : boutons de virement de bord à l'écran principal. */
+    private val _devTackButtons = MutableStateFlow(prefs.getBoolean("devTackButtons", false))
+    val devTackButtons: StateFlow<Boolean> = _devTackButtons
+
     /** Synchronisation avec une montre Garmin (PiloteWatch), désactivée par défaut. Voir GarminBridge.kt. */
     private val garminBridge = GarminBridge(
         app = app,
@@ -241,6 +245,11 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     fun setDevWindSwipe(enabled: Boolean) {
         prefs.edit().putBoolean("devWindSwipe", enabled).apply()
         _devWindSwipe.value = enabled
+    }
+
+    fun setDevTackButtons(enabled: Boolean) {
+        prefs.edit().putBoolean("devTackButtons", enabled).apply()
+        _devTackButtons.value = enabled
     }
 
     fun setGarminEnabled(enabled: Boolean) {
