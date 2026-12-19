@@ -100,6 +100,7 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
         }
     }
     val gpsSource by vm.gpsSource.collectAsState()
+    val nmea2000 by vm.nmea2000.collectAsState()
     val locationGranted by vm.locationGranted.collectAsState()
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         vm.refreshPhoneGps()
@@ -287,6 +288,8 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
         SettingsPage.CONFIG -> ConfigDialog(
             ui = ui,
             gpsSource = gpsSource,
+            nmea2000 = nmea2000,
+            onNmea2000 = vm::setNmea2000,
             onGpsSource = { source ->
                 vm.setGpsSource(source)
                 if (source == GpsSource.PHONE && !locationGranted) requestLocation()
@@ -359,7 +362,9 @@ private fun Header(ui: UiState, fresh: Boolean, onSettings: () -> Unit) {
         }
         Box(Modifier.size(10.dp).background(color, CircleShape))
         Spacer(Modifier.width(8.dp))
-        Text(text, color = pal.inkDim, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        // « · N2K » : les commandes partent en binaire NMEA 2000 (ACU-200), pas en $STALK.
+        val n2k = if (ui.nmea2000 && !ui.demo) " · N2K" else ""
+        Text(text + n2k, color = pal.inkDim, fontSize = 14.sp, modifier = Modifier.weight(1f))
         TextButton(onClick = onSettings) { Text("Réglages", color = pal.ink) }
     }
 }
@@ -1018,6 +1023,8 @@ private fun AppearanceDialog(
 private fun ConfigDialog(
     ui: UiState,
     gpsSource: GpsSource,
+    nmea2000: Boolean,
+    onNmea2000: (Boolean) -> Unit,
     onGpsSource: (GpsSource) -> Unit,
     locationGranted: Boolean,
     onRequestLocation: () -> Unit,
@@ -1079,6 +1086,26 @@ private fun ConfigDialog(
                 )
 
                 HorizontalDivider(color = pal.bar)
+                SectionTitle("Commande du pilote")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Activer le NMEA 2000 (Raymarine ACU-200)",
+                        color = pal.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = nmea2000, onCheckedChange = onNmea2000)
+                }
+                Text(
+                    "Envoie les commandes en trames binaires NMEA 2000 (PGN 126208) au lieu des " +
+                        "phrases $STALK : c'est le protocole d'un Raymarine Evolution (ACU-200), qui ne " +
+                        "comprend pas le SeaTalk1. La passerelle doit relayer les trames N2K brutes vers " +
+                        "le bus (mode raw). L'affichage (cap, GPS, vent) continue de venir des phrases " +
+                        "texte reçues. S'applique immédiatement, indépendamment d'« Enregistrer ».",
+                    color = pal.inkDim,
+                    fontSize = 13.sp,
+                )
+
+                HorizontalDivider(color = pal.bar)
                 SectionTitle("Source du GPS (vitesse et route fond)")
                 GpsSource.values().forEach { src ->
                     Row(
@@ -1123,7 +1150,8 @@ private fun ConfigDialog(
 private fun JournalDialog(vm: AutopilotViewModel, onDismiss: () -> Unit) {
     val rx by vm.rxTypes.collectAsState()
     val tx by vm.txLog.collectAsState()
-    var raw by remember { mutableStateOf("\$STALK,86,11,01,FE") }
+    val nmea2000 by vm.nmea2000.collectAsState()
+    var raw by remember { mutableStateOf(if (nmea2000) "01 86 11 01 FE" else "\$STALK,86,11,01,FE") }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Journal des trames") },
@@ -1162,7 +1190,12 @@ private fun JournalDialog(vm: AutopilotViewModel, onDismiss: () -> Unit) {
                     onValueChange = { raw = it },
                     singleLine = true,
                     textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
-                    label = { Text("Trame (checksum ajouté si absent)") },
+                    label = {
+                        Text(
+                            if (nmea2000) "Charge utile PGN 126208 en hex (ex. 01 86 11 07 F8)"
+                            else "Trame (checksum ajouté si absent)"
+                        )
+                    },
                 )
                 TextButton(onClick = { vm.sendRaw(raw) }) { Text("Envoyer") }
             }

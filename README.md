@@ -21,6 +21,16 @@ passerelle, donc tout le reste fonctionne à l'identique — y compris le pont v
 Garmin, qui reçoit l'état simulé et dont les commandes agissent dessus. Idéal pour tester
 à terre. Rien n'est envoyé sur le bus SeaTalk tant que le mode démo est actif.
 
+## Piloter un Raymarine ACU-200 (NMEA 2000)
+
+Réglages → Configuration → « Activer le NMEA 2000 (Raymarine ACU-200) » : les commandes du pilote
+partent alors en trames binaires NMEA 2000 (PGN 126208 « ISO Command », voir `Nmea2000.kt`) au lieu
+des phrases `$STALK` — le protocole d'un Raymarine Evolution (ACU-200), qui ne comprend pas le
+SeaTalk1. La passerelle doit relayer les trames N2K brutes vers le bus (mode raw). L'affichage
+(cap, GPS, vent, température) continue de venir des phrases texte reçues de la passerelle, et le
+mode démo simule toujours le pilote. Dans le journal des trames, l'envoi libre attend alors une
+charge utile PGN 126208 en hex (ex. `01 86 11 07 F8`).
+
 ## Fonctions expérimentales
 
 - **Boutons de virement** (Réglages → Développeur) : ajoute « Vir. gauche » et « Vir. droite »

@@ -39,6 +39,8 @@ data class UiState(
     val protocol: Protocol,
     /** Port local d'écoute, utilisé seulement en UDP. */
     val listenPort: Int,
+    /** Commandes envoyées en binaire NMEA 2000 (PGN 126208) au lieu des phrases $STALK. */
+    val nmea2000: Boolean = false,
     val link: Link = Link.DISCONNECTED,
     val frame: PilotFrame? = null,
     val lastFrameAt: Long = 0L,
@@ -132,6 +134,21 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     private val _gpsSource = MutableStateFlow(loadGpsSource())
     val gpsSource: StateFlow<GpsSource> = _gpsSource
 
+    /**
+     * Option « Activer le NMEA 2000 » (Réglages → Configuration), désactivée par défaut : les
+     * commandes du pilote partent en trames binaires NMEA 2000 (PGN 126208, voir Nmea2000.kt)
+     * pour un Raymarine ACU-200, au lieu des phrases $STALK. L'affichage (cap, GPS, vent)
+     * continue de venir des phrases texte envoyées par la passerelle.
+     */
+    private val _nmea2000 = MutableStateFlow(prefs.getBoolean("nmea2000", false))
+    val nmea2000: StateFlow<Boolean> = _nmea2000
+
+    fun setNmea2000(enabled: Boolean) {
+        prefs.edit().putBoolean("nmea2000", enabled).apply()
+        _nmea2000.value = enabled
+        _ui.update { it.copy(nmea2000 = enabled) }
+    }
+
     private val phoneGps = PhoneGps(app) { gps -> _ui.update { it.copy(gps = gps) } }
     private val _locationGranted = MutableStateFlow(phoneGps.hasPermission())
     val locationGranted: StateFlow<Boolean> = _locationGranted
@@ -182,6 +199,7 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
             port = port,
             protocol = protocol,
             listenPort = prefs.getInt("listenPort", port),
+            nmea2000 = prefs.getBoolean("nmea2000", false),
         )
     }
 
@@ -310,6 +328,8 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         tackJob?.cancel()
         if (_demo.value) {
             demoSend(cmd)
+        } else if (_nmea2000.value) {
+            transmitN2k(cmd.label, Nmea2000Codec.commandFrames(cmd))
         } else {
             transmit(cmd.label, SeaTalkCodec.toStalk(cmd.datagram))
         }
@@ -344,7 +364,9 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         tackJob = viewModelScope.launch {
             val step = if (toPort) PilotCommand.MINUS_10 else PilotCommand.PLUS_10
             repeat(9) {
-                if (_demo.value) demoSend(step) else transmit(step.label, SeaTalkCodec.toStalk(step.datagram))
+                if (_demo.value) demoSend(step)
+                else if (_nmea2000.value) transmitN2k(step.label, Nmea2000Codec.commandFrames(step))
+                else transmit(step.label, SeaTalkCodec.toStalk(step.datagram))
                 delay(150)
             }
         }
@@ -357,16 +379,26 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     fun sendRaw(text: String) {
         val t = text.trim()
         if (t.isEmpty()) return
+        if (_demo.value) {
+            logTx("Libre", t + "  (démo, non envoyée)")
+            return
+        }
+        // En mode NMEA 2000, la saisie est une charge utile PGN 126208 en hex (diagnostic).
+        if (_nmea2000.value) {
+            val payload = Nmea2000Codec.parseHex(t)
+            if (payload == null) {
+                _ui.update { it.copy(error = "Hex invalide : octets attendus, ex. « 01 86 11 07 F8 »") }
+                return
+            }
+            transmitN2k("Libre", Nmea2000Codec.frames(Nmea2000Codec.commandCanId(), payload))
+            return
+        }
         val sentence =
             if (t.startsWith("$") && !t.contains('*')) {
                 t + "*" + "%02X".format(SeaTalkCodec.checksum(t.substring(1)))
             } else {
                 t
             }
-        if (_demo.value) {
-            logTx("Libre", sentence + "  (démo, non envoyée)")
-            return
-        }
         transmit("Libre", sentence)
     }
 
@@ -383,6 +415,31 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(lastTx = label + "  " + sentence, error = null) }
                 val stamp = LocalTime.now().format(TIME_FORMAT)
                 _txLog.update { listOf("$stamp  $label  $sentence") + it.take(14) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = "Envoi impossible : " + (e.message ?: e.javaClass.simpleName)) }
+            }
+        }
+    }
+
+    /**
+     * Envoi NMEA 2000 : les trames CAN (12 octets chacune, voir Nmea2000Codec) sont concaténées
+     * en un seul write — en TCP elles forment le flux, en UDP un datagramme par commande.
+     * Journalisé en hex dans le journal des trames.
+     */
+    private fun transmitN2k(label: String, frames: List<ByteArray>) {
+        val payload = frames.fold(ByteArray(0)) { acc, f -> acc + f }
+        val display = frames.joinToString(" ") { Nmea2000Codec.toHex(it) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val tx = sender
+                if (tx == null) {
+                    _ui.update { it.copy(error = "Non connecté : commande non envoyée") }
+                    return@launch
+                }
+                synchronized(writeLock) { tx(payload) }
+                _ui.update { it.copy(lastTx = "$label  N2K $display", error = null) }
+                val stamp = LocalTime.now().format(TIME_FORMAT)
+                _txLog.update { listOf("$stamp  $label  N2K $display") + it.take(14) }
             } catch (e: Exception) {
                 _ui.update { it.copy(error = "Envoi impossible : " + (e.message ?: e.javaClass.simpleName)) }
             }
