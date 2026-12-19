@@ -101,7 +101,6 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
     }
     val gpsSource by vm.gpsSource.collectAsState()
     val nmea2000 by vm.nmea2000.collectAsState()
-    val nmea2000rx by vm.nmea2000rx.collectAsState()
     val locationGranted by vm.locationGranted.collectAsState()
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         vm.refreshPhoneGps()
@@ -291,8 +290,6 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
             gpsSource = gpsSource,
             nmea2000 = nmea2000,
             onNmea2000 = vm::setNmea2000,
-            nmea2000rx = nmea2000rx,
-            onNmea2000Rx = vm::setNmea2000Rx,
             onGpsSource = { source ->
                 vm.setGpsSource(source)
                 if (source == GpsSource.PHONE && !locationGranted) requestLocation()
@@ -365,11 +362,8 @@ private fun Header(ui: UiState, fresh: Boolean, onSettings: () -> Unit) {
         }
         Box(Modifier.size(10.dp).background(color, CircleShape))
         Spacer(Modifier.width(8.dp))
-        // « · N2K » : commandes en binaire NMEA 2000 (ACU-200), « · N2K rx » : trames reçues décodées en binaire.
-        val n2k = if (ui.demo) "" else buildString {
-            if (ui.nmea2000) append(" · N2K")
-            if (ui.nmea2000rx) append(" · N2K rx")
-        }
+        // « · N2K » : liaison entièrement en binaire NMEA 2000 / SeaTalkNG (ACU-200).
+        val n2k = if (ui.nmea2000 && !ui.demo) " · N2K" else ""
         Text(text + n2k, color = pal.inkDim, fontSize = 14.sp, modifier = Modifier.weight(1f))
         TextButton(onClick = onSettings) { Text("Réglages", color = pal.ink) }
     }
@@ -1031,8 +1025,6 @@ private fun ConfigDialog(
     gpsSource: GpsSource,
     nmea2000: Boolean,
     onNmea2000: (Boolean) -> Unit,
-    nmea2000rx: Boolean,
-    onNmea2000Rx: (Boolean) -> Unit,
     onGpsSource: (GpsSource) -> Unit,
     locationGranted: Boolean,
     onRequestLocation: () -> Unit,
@@ -1094,38 +1086,23 @@ private fun ConfigDialog(
                 )
 
                 HorizontalDivider(color = pal.bar)
-                SectionTitle("NMEA 2000 (Raymarine ACU-200)")
+                SectionTitle("NMEA 2000 / SeaTalkNG (Raymarine ACU-200)")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Envoyer les commandes en NMEA 2000",
+                        "Activer le NMEA 2000 / SeaTalkNG",
                         color = pal.ink,
                         modifier = Modifier.weight(1f),
                     )
                     Switch(checked = nmea2000, onCheckedChange = onNmea2000)
                 }
                 Text(
-                    "Envoie les commandes en trames binaires NMEA 2000 (PGN 126208) au lieu des " +
-                        "phrases \$STALK : c'est le protocole d'un Raymarine Evolution (ACU-200), qui ne " +
-                        "comprend pas le SeaTalk1. La passerelle doit relayer les trames N2K brutes vers " +
-                        "le bus (mode raw). S'applique immédiatement, indépendamment d'« Enregistrer ».",
-                    color = pal.inkDim,
-                    fontSize = 13.sp,
-                )
-                HorizontalDivider(color = pal.bar)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Décoder les trames N2K brutes reçues",
-                        color = pal.ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(checked = nmea2000rx, onCheckedChange = onNmea2000Rx)
-                }
-                Text(
-                    "La passerelle envoie alors des trames CAN brutes de 12 octets au lieu de lignes " +
-                        "texte : cap (PGN 127250), vent (130306) et vitesse sur l'eau (128259) sont " +
-                        "décodés directement, les fast-packet sont réassemblés. Indépendant de l'envoi : " +
-                        "on peut recevoir en N2K brut et envoyer en \$STALK, ou l'inverse. S'applique " +
-                        "immédiatement (reconnexion).",
+                    "Passe toute la liaison en binaire NMEA 2000 (SeaTalkNG), le protocole d'un " +
+                        "Raymarine Evolution (ACU-200), qui ne comprend pas le SeaTalk1 : les commandes " +
+                        "partent en PGN 126208 et les trames reçues sont des trames CAN brutes de " +
+                        "12 octets (fast-packet réassemblés ; cap PGN 127250, vent 130306, vitesse " +
+                        "128259 décodés). La passerelle doit relayer les trames N2K brutes dans les deux " +
+                        "sens (mode raw). S'applique immédiatement (reconnexion), indépendamment " +
+                        "d'« Enregistrer ».",
                     color = pal.inkDim,
                     fontSize = 13.sp,
                 )

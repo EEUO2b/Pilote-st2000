@@ -40,10 +40,8 @@ data class UiState(
     val protocol: Protocol,
     /** Port local d'écoute, utilisé seulement en UDP. */
     val listenPort: Int,
-    /** Commandes envoyées en binaire NMEA 2000 (PGN 126208) au lieu des phrases $STALK. */
+    /** Liaison entièrement en binaire NMEA 2000 / SeaTalkNG (trames CAN brutes des deux côtés). */
     val nmea2000: Boolean = false,
-    /** Trames reçues décodées en binaire NMEA 2000 (trames CAN brutes) au lieu du texte. */
-    val nmea2000rx: Boolean = false,
     val link: Link = Link.DISCONNECTED,
     val frame: PilotFrame? = null,
     val lastFrameAt: Long = 0L,
@@ -138,10 +136,12 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     val gpsSource: StateFlow<GpsSource> = _gpsSource
 
     /**
-     * Option « Activer le NMEA 2000 » (Réglages → Configuration), désactivée par défaut : les
-     * commandes du pilote partent en trames binaires NMEA 2000 (PGN 126208, voir Nmea2000.kt)
-     * pour un Raymarine ACU-200, au lieu des phrases $STALK. L'affichage (cap, GPS, vent)
-     * continue de venir des phrases texte envoyées par la passerelle.
+     * Option « Activer le NMEA 2000 / SeaTalkNG » (Réglages → Configuration), désactivée par
+     * défaut : la liaison entière passe en binaire NMEA 2000 pour un pilote Raymarine
+     * Evolution (ACU-200) qui ne comprend pas le SeaTalk1 — envoi des commandes en PGN 126208
+     * et réception de trames CAN brutes de 12 octets (fast-packet réassemblés, PGN 127250 cap,
+     * 130306 vent, 128259 vitesse ; voir Nmea2000.kt). La passerelle doit relayer les trames
+     * N2K brutes dans les deux sens (mode raw). Changement pris en compte par reconnexion.
      */
     private val _nmea2000 = MutableStateFlow(prefs.getBoolean("nmea2000", false))
     val nmea2000: StateFlow<Boolean> = _nmea2000
@@ -150,22 +150,6 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("nmea2000", enabled).apply()
         _nmea2000.value = enabled
         _ui.update { it.copy(nmea2000 = enabled) }
-    }
-
-    /**
-     * Option « Décoder les trames N2K brutes reçues » (Réglages → Configuration), désactivée par
-     * défaut : la liaison reçoit des trames CAN brutes de 12 octets (4 d'identifiant + 8 de
-     * données, comme en envoi) au lieu de lignes texte, reconstituées en fast-packet puis
-     * décodées (PGN 127250 cap, 130306 vent, 128259 vitesse — voir Nmea2000Codec.decodePgn).
-     * Indépendante de l'envoi : on peut recevoir en N2K brut et envoyer en $STALK, ou l'inverse.
-     */
-    private val _nmea2000rx = MutableStateFlow(prefs.getBoolean("nmea2000rx", false))
-    val nmea2000rx: StateFlow<Boolean> = _nmea2000rx
-
-    fun setNmea2000Rx(enabled: Boolean) {
-        prefs.edit().putBoolean("nmea2000rx", enabled).apply()
-        _nmea2000rx.value = enabled
-        _ui.update { it.copy(nmea2000rx = enabled) }
         connect()
     }
 
@@ -223,7 +207,6 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
             protocol = protocol,
             listenPort = prefs.getInt("listenPort", port),
             nmea2000 = prefs.getBoolean("nmea2000", false),
-            nmea2000rx = prefs.getBoolean("nmea2000rx", false),
         )
     }
 
@@ -517,7 +500,7 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
             }
             _ui.update { it.copy(link = Link.CONNECTED, error = null) }
             val inp = sock.getInputStream()
-            if (_nmea2000rx.value) {
+            if (_nmea2000.value) {
                 // Réception N2K brute : flux de trames CAN de 12 octets (4 id + 8 données).
                 val idBuf = ByteArray(4)
                 val dataBuf = ByteArray(8)
@@ -579,7 +562,7 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
                     packet.length = buf.size
                     ds.receive(packet)
                     learnedDest = packet.address
-                    if (_nmea2000rx.value) {
+                    if (_nmea2000.value) {
                         // Réception N2K brute : le datagramme contient des trames CAN de 12 octets.
                         var off = 0
                         while (off + 12 <= packet.length) {

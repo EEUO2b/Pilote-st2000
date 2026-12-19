@@ -21,19 +21,16 @@ passerelle, donc tout le reste fonctionne à l'identique — y compris le pont v
 Garmin, qui reçoit l'état simulé et dont les commandes agissent dessus. Idéal pour tester
 à terre. Rien n'est envoyé sur le bus SeaTalk tant que le mode démo est actif.
 
-## Piloter un Raymarine ACU-200 (NMEA 2000)
+## Piloter un Raymarine ACU-200 (NMEA 2000 / SeaTalkNG)
 
-Réglages → Configuration → « Activer le NMEA 2000 (Raymarine ACU-200) » : les commandes du pilote
-partent alors en trames binaires NMEA 2000 (PGN 126208 « ISO Command », voir `Nmea2000.kt`) au lieu
-des phrases `$STALK` — le protocole d'un Raymarine Evolution (ACU-200), qui ne comprend pas le
-SeaTalk1. La passerelle doit relayer les trames N2K brutes vers le bus (mode raw). Dans le
-journal des trames, l'envoi libre attend alors une charge utile PGN 126208 en hex
-(ex. `01 86 11 07 F8`).
-
-Une seconde option, « Décoder les trames N2K brutes reçues », fait lire à l'appli des trames CAN
-brutes de 12 octets en réception (au lieu de lignes texte) : les fast-packet sont réassemblés et
-les PGN 127250 (cap), 130306 (vent) et 128259 (vitesse sur l'eau) alimentent directement l'affichage
-et la montre Garmin. Les deux options sont indépendantes (envoi et réception peuvent être mixtes).
+Réglages → Configuration → « Activer le NMEA 2000 / SeaTalkNG » : toute la liaison passe en
+binaire NMEA 2000 (SeaTalkNG), le protocole d'un Raymarine Evolution (ACU-200), qui ne comprend
+pas le SeaTalk1. Les commandes du pilote partent en PGN 126208 « ISO Command » (voir
+`Nmea2000.kt`), et en réception l'appli lit des trames CAN brutes de 12 octets — fast-packet
+réassemblés — dont les PGN 127250 (cap), 130306 (vent) et 128259 (vitesse sur l'eau) alimentent
+directement l'affichage et la montre Garmin. La passerelle doit relayer les trames N2K brutes dans
+les deux sens (mode raw). En mode N2K, l'envoi libre du journal des trames attend une charge utile
+PGN 126208 en hex (ex. `01 86 11 07 F8`).
 
 ## Fonctions expérimentales
 
