@@ -3,6 +3,7 @@ package fr.pilote.st2000
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class Nmea2000CodecTest {
@@ -52,5 +53,53 @@ class Nmea2000CodecTest {
     fun framesRejectEmptyOrTooLongPayload() {
         assertTrue(try { Nmea2000Codec.frames(Nmea2000Codec.commandCanId(), emptyList()); false } catch (e: IllegalArgumentException) { true })
         assertTrue(try { Nmea2000Codec.frames(Nmea2000Codec.commandCanId(), List(224) { 0 }); false } catch (e: IllegalArgumentException) { true })
+    }
+
+    @Test
+    fun pgnOfHandlesPdu1AndPdu2() {
+        // PDU1 (PF=0xED < 240) : PS exclu du PGN. PDU2 (PF=0xF6 ≥ 240) : PS = extension de groupe.
+        assertEquals(126208, Nmea2000Codec.pgnOf(0x0EEDFF01.toInt()))
+        assertEquals(128767, Nmea2000Codec.pgnOf(0x0EF6FF01.toInt()))
+    }
+
+    @Test
+    fun decodeHeadingPgn127250() {
+        // cap 90° (15708 x 0,0001 rad), référence 0 = vrai
+        val u = Nmea2000Codec.decodePgn(127250, byteArrayOf(0, 0x5C, 0x3D, 0, 0, 0, 0, 0)) as HeadingUpdate
+        assertEquals(90.0, u.degrees, 0.01)
+        assertFalse(u.magnetic)
+    }
+
+    @Test
+    fun decodeWindPgn130306() {
+        // 5 m/s (500 x 0,01), angle 90°, référence 2 = apparent
+        val u = Nmea2000Codec.decodePgn(130306, byteArrayOf(0, 0xF4.toByte(), 0x01, 0x5C, 0x3D, 0x02)) as WindUpdate
+        assertEquals(90.0, u.angleDeg, 0.01)
+        assertEquals(9.71922, u.speedKnots, 0.001)
+        assertTrue(u.apparent)
+    }
+
+    @Test
+    fun decodeSpeedPgn128259() {
+        // 2,5 m/s sur l'eau -> nœuds, sans route (cog null)
+        val u = Nmea2000Codec.decodePgn(128259, byteArrayOf(0, 0xFA.toByte(), 0x00)) as GpsUpdate
+        assertEquals(null, u.cog)
+        assertEquals(4.85961, u.sog!!, 0.001)
+        assertTrue(u.valid)
+    }
+
+    @Test
+    fun reassemblerSingleFrame() {
+        val r = FastPacketReassembler()
+        val out = r.feed(127250, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        assertEquals(127250 to listOf(1, 2, 3, 4, 5, 6, 7, 8), out)
+    }
+
+    @Test
+    fun reassemblerFastPacketAcrossTwoFrames() {
+        val r = FastPacketReassembler()
+        // 9 octets : première trame 0x89 (0x80 | 9) + 7 données, seconde compteur 1 + 2 données.
+        assertNull(r.feed(130306, byteArrayOf(0x89.toByte(), 1, 2, 3, 4, 5, 6, 7)))
+        assertEquals(130306 to listOf(1, 2, 3, 4, 5, 6, 7, 8, 9), r.feed(130306, byteArrayOf(1, 8, 9, 0, 0, 0, 0, 0)))
     }
 }

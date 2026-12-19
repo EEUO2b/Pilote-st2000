@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
+import java.io.InputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -41,6 +42,8 @@ data class UiState(
     val listenPort: Int,
     /** Commandes envoyées en binaire NMEA 2000 (PGN 126208) au lieu des phrases $STALK. */
     val nmea2000: Boolean = false,
+    /** Trames reçues décodées en binaire NMEA 2000 (trames CAN brutes) au lieu du texte. */
+    val nmea2000rx: Boolean = false,
     val link: Link = Link.DISCONNECTED,
     val frame: PilotFrame? = null,
     val lastFrameAt: Long = 0L,
@@ -149,6 +152,23 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(nmea2000 = enabled) }
     }
 
+    /**
+     * Option « Décoder les trames N2K brutes reçues » (Réglages → Configuration), désactivée par
+     * défaut : la liaison reçoit des trames CAN brutes de 12 octets (4 d'identifiant + 8 de
+     * données, comme en envoi) au lieu de lignes texte, reconstituées en fast-packet puis
+     * décodées (PGN 127250 cap, 130306 vent, 128259 vitesse — voir Nmea2000Codec.decodePgn).
+     * Indépendante de l'envoi : on peut recevoir en N2K brut et envoyer en $STALK, ou l'inverse.
+     */
+    private val _nmea2000rx = MutableStateFlow(prefs.getBoolean("nmea2000rx", false))
+    val nmea2000rx: StateFlow<Boolean> = _nmea2000rx
+
+    fun setNmea2000Rx(enabled: Boolean) {
+        prefs.edit().putBoolean("nmea2000rx", enabled).apply()
+        _nmea2000rx.value = enabled
+        _ui.update { it.copy(nmea2000rx = enabled) }
+        connect()
+    }
+
     private val phoneGps = PhoneGps(app) { gps -> _ui.update { it.copy(gps = gps) } }
     private val _locationGranted = MutableStateFlow(phoneGps.hasPermission())
     val locationGranted: StateFlow<Boolean> = _locationGranted
@@ -168,6 +188,9 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     val txLog: StateFlow<List<String>> = _txLog
 
     private var job: Job? = null
+
+    /** Reassembly des fast-packet N2K reçus (une seule liaison à la fois, donc un seul flux). */
+    private val n2kReassembler = FastPacketReassembler()
 
     @Volatile
     private var tcpSocket: Socket? = null
@@ -200,6 +223,7 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
             protocol = protocol,
             listenPort = prefs.getInt("listenPort", port),
             nmea2000 = prefs.getBoolean("nmea2000", false),
+            nmea2000rx = prefs.getBoolean("nmea2000rx", false),
         )
     }
 
@@ -449,6 +473,8 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     private fun connect() {
         job?.cancel()
         stopTransport()
+        n2kReassembler.reset()
+
         if (_demo.value) {
             // Mode démo : pas de socket, le simulateur injecte les trames via handleLine().
             _ui.update { it.copy(link = Link.CONNECTED, error = null) }
@@ -490,10 +516,22 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
                 out.flush()
             }
             _ui.update { it.copy(link = Link.CONNECTED, error = null) }
-            val reader = sock.getInputStream().bufferedReader(Charsets.US_ASCII)
-            while (isActive) {
-                val line = reader.readLine() ?: break
-                handleLine(line)
+            val inp = sock.getInputStream()
+            if (_nmea2000rx.value) {
+                // Réception N2K brute : flux de trames CAN de 12 octets (4 id + 8 données).
+                val idBuf = ByteArray(4)
+                val dataBuf = ByteArray(8)
+                while (isActive) {
+                    if (!readFully(inp, idBuf)) break
+                    if (!readFully(inp, dataBuf)) break
+                    handleN2kFrame(idBuf + dataBuf)
+                }
+            } else {
+                val reader = inp.bufferedReader(Charsets.US_ASCII)
+                while (isActive) {
+                    val line = reader.readLine() ?: break
+                    handleLine(line)
+                }
             }
         } finally {
             if (tcpSocket === sock) {
@@ -541,10 +579,19 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
                     packet.length = buf.size
                     ds.receive(packet)
                     learnedDest = packet.address
-                    String(packet.data, 0, packet.length, Charsets.US_ASCII)
-                        .lineSequence()
-                        .filter { it.isNotBlank() }
-                        .forEach { handleLine(it) }
+                    if (_nmea2000rx.value) {
+                        // Réception N2K brute : le datagramme contient des trames CAN de 12 octets.
+                        var off = 0
+                        while (off + 12 <= packet.length) {
+                            handleN2kFrame(packet.data.copyOfRange(off, off + 12))
+                            off += 12
+                        }
+                    } else {
+                        String(packet.data, 0, packet.length, Charsets.US_ASCII)
+                            .lineSequence()
+                            .filter { it.isNotBlank() }
+                            .forEach { handleLine(it) }
+                    }
                 } catch (_: SocketTimeoutException) {
                     // Aucune trame pendant 1 s : on reboucle pour rester réactif à l'annulation.
                 }
@@ -647,6 +694,83 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         }
         garminBridge.pushStatus(_ui.value, now)
     }
+
+    /**
+     * Réception d'une trame CAN brute N2K (12 octets : 4 d'identifiant + 8 de données), quand
+     * l'option « Décoder les trames N2K brutes reçues » est active. Journalisée en hex sous
+     * « N2K <pgn> », réassemblée si fast-packet, puis décodée via Nmea2000Codec.decodePgn.
+     */
+    private fun handleN2kFrame(frame: ByteArray) {
+        val now = System.currentTimeMillis()
+        val canId = Nmea2000Codec.canIdOf(frame)
+        val pgn = Nmea2000Codec.pgnOf(canId)
+        synchronized(rxByType) {
+            rxByType["N2K $pgn"] = Nmea2000Codec.toHex(frame)
+            if (now - lastRxEmit > 500) {
+                lastRxEmit = now
+                _rxTypes.value = rxByType.toSortedMap()
+            }
+        }
+        val complete = n2kReassembler.feed(pgn, frame.copyOfRange(4, 12))
+        if (complete != null) {
+            val update = Nmea2000Codec.decodePgn(complete.first, complete.second.toByteArray())
+            if (update != null) applyN2k(update, now)
+            garminBridge.pushStatus(_ui.value, now)
+        }
+    }
+
+    /** Applique un PGN décodé à l'état affiché (mêmes règles que les phrases NMEA texte). */
+    private fun applyN2k(nmea: NmeaUpdate, now: Long) {
+        _ui.update { st ->
+            var n = st
+            when (nmea) {
+                is GpsUpdate -> {
+                    if (_gpsSource.value == GpsSource.NMEA) {
+                        n = n.copy(gps = GpsData(nmea.cog?.roundToInt()?.mod(360), nmea.sog, now, nmea.valid))
+                    }
+                }
+                is HeadingUpdate -> {
+                    val pilotFresh = n.compassKind == CompassKind.PILOT && now - n.compassAt < 5_000
+                    if (!pilotFresh) {
+                        n = n.copy(
+                            compass = nmea.degrees.roundToInt().mod(360),
+                            compassKind = if (nmea.magnetic) CompassKind.NMEA_MAG else CompassKind.NMEA_TRUE,
+                            compassAt = now,
+                        )
+                    }
+                }
+                is WindUpdate -> {
+                    val w = WindData(nmea.angleDeg.roundToInt().mod(360), nmea.speedKnots, now)
+                    n = if (nmea.apparent) n.copy(windApparent = w) else n.copy(windTrue = w)
+                }
+                is WaterTempUpdate -> n = n.copy(waterTemp = nmea.celsius, waterTempAt = now)
+            }
+            // Vent réel calculé si aucune valeur directe récente, comme pour le vent NMEA texte.
+            val currentTrue = n.windTrue
+            val trueFresh = currentTrue != null && !currentTrue.computed && now - currentTrue.at < 8_000
+            if (!trueFresh) {
+                val wa = n.windApparent
+                val boatSpeed = n.gps?.takeIf { now - it.at < 10_000 }?.sog
+                if (wa?.angleDeg != null && wa.speedKnots != null && now - wa.at < 8_000 && boatSpeed != null) {
+                    val (angle, speed) = WindMath.trueWind(wa.angleDeg.toDouble(), wa.speedKnots, boatSpeed)
+                    n = n.copy(windTrue = WindData(angle.roundToInt().mod(360), speed, now, computed = true))
+                }
+            }
+            n
+        }
+    }
+
+    /** Lit exactement [buf.size] octets ; false si la socket est fermée avant. */
+    private fun readFully(inp: InputStream, buf: ByteArray): Boolean {
+        var off = 0
+        while (off < buf.size) {
+            val r = inp.read(buf, off, buf.size - off)
+            if (r < 0) return false
+            off += r
+        }
+        return true
+    }
+
     private fun findWifi(cm: ConnectivityManager): Network? =
         cm.allNetworks.firstOrNull { network ->
             cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true

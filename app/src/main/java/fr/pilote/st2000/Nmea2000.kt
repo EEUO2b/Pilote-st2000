@@ -95,4 +95,90 @@ object Nmea2000Codec {
         }
         return out
     }
+
+    /** Identifiant CAN 29 bits lu en tête d'une trame 12 octets (4 octets, poids fort d'abord). */
+    fun canIdOf(frame: ByteArray): Int {
+        require(frame.size >= 4) { "Trame CAN trop courte : ${frame.size} octets" }
+        return ((frame[0].toInt() and 0xFF) shl 24) or ((frame[1].toInt() and 0xFF) shl 16) or
+            ((frame[2].toInt() and 0xFF) shl 8) or (frame[3].toInt() and 0xFF)
+    }
+
+    /**
+     * PGN porté par un identifiant CAN 29 bits : format PDU1 (PF < 240) → PGN = DP | PF<<8
+     * (PS = destination, exclu du PGN) ; format PDU2 (PF ≥ 240) → PGN = DP | PF<<8 | PS.
+     */
+    fun pgnOf(canId: Int): Int {
+        val pf = (canId shr 16) and 0xFF
+        val ps = (canId shr 8) and 0xFF
+        val dp = (canId shr 25) and 0x1
+        return if (pf < 240) (dp shl 16) or (pf shl 8) else (dp shl 16) or (pf shl 8) or ps
+    }
+
+    private fun u16(d: ByteArray, off: Int): Int =
+        (d[off].toInt() and 0xFF) or ((d[off + 1].toInt() and 0xFF) shl 8)
+
+    /**
+     * Décode les PGN reçus utiles à l'affichage (le mode du pilote Raymarine passe par des PGN
+     * propriétaires non documentés ici — à compléter si besoin après relevé sur le bus) :
+     *  - 127250 « Vessel Heading » : [0]=SID, [1..2]=cap en rad (0,0001), [7]=référence (0=vrai, 1=magn.)
+     *  - 130306 « Wind Data »      : [0]=SID, [1..2]=vitesse en m/s (0,01), [3..4]=angle en rad (0,0001),
+     *                                [5]=référence (2=apparent, sinon réel)
+     *  - 128259 « Speed »          : [0]=SID, [1..2]=vitesse sur l'eau en m/s (0,01) → SOG de secours
+     */
+    fun decodePgn(pgn: Int, data: ByteArray): NmeaUpdate? = when (pgn) {
+        127250 -> if (data.size >= 8) {
+            HeadingUpdate(Math.toDegrees(u16(data, 1) * 0.0001).mod(360.0), magnetic = (data[7].toInt() and 0xFF) == 1)
+        } else null
+        130306 -> if (data.size >= 6) {
+            val speedMs = u16(data, 1) * 0.01
+            val angle = Math.toDegrees(u16(data, 3) * 0.0001).mod(360.0)
+            WindUpdate(angle, speedMs * 1.943844, apparent = (data[5].toInt() and 0xFF) == 2)
+        } else null
+        128259 -> if (data.size >= 3) {
+            GpsUpdate(cog = null, sog = u16(data, 1) * 0.01 * 1.943844, valid = true)
+        } else null
+        else -> null
+    }
+}
+
+/**
+ * Reconstitue les messages NMEA 2000 « fast-packet » reçus trame par trame (8 octets de données
+ * chacun) : une trame dont le premier octet a son bit 7 à 1 démarre un message (0x80 | taille
+ * totale), les suivantes portent un compteur 1, 2, 3… ; une trame sans bit 7 et sans message
+ * en cours est un message complet à elle seule (≤ 8 octets).
+ */
+class FastPacketReassembler {
+    private var pending: ArrayList<Int>? = null
+    private var total = 0
+    private var expectedSeq = 0
+
+    /** Abandonne un éventuel message en cours de réception (nouvelle connexion, changement de mode). */
+    fun reset() {
+        pending = null
+    }
+
+    /** Retourne (PGN, charge utile) quand un message est complet, sinon null. */
+    fun feed(pgn: Int, data: ByteArray): Pair<Int, List<Int>>? {
+        if (data.size < 8) return null
+        val b0 = data[0].toInt() and 0xFF
+        return if (b0 and 0x80 != 0) {
+            total = b0 and 0x7F
+            expectedSeq = 1
+            pending = ArrayList(data.copyOfRange(1, 8).map { it.toInt() and 0xFF })
+            if (pending!!.size >= total) finish(pgn) else null
+        } else if (pending != null && (b0 and 0x0F) == expectedSeq) {
+            data.copyOfRange(1, 8).forEach { pending!!.add(it.toInt() and 0xFF) }
+            expectedSeq++
+            if (pending!!.size >= total) finish(pgn) else null
+        } else {
+            pending = null
+            pgn to data.map { it.toInt() and 0xFF }
+        }
+    }
+
+    private fun finish(pgn: Int): Pair<Int, List<Int>>? {
+        val p = pending ?: return null
+        pending = null
+        return pgn to p.take(total)
+    }
 }
