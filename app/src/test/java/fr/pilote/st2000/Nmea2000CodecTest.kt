@@ -154,6 +154,6 @@ class Nmea2000CodecTest {
         val frames = Nmea2000Codec.configFrames(Nmea2000Codec.CMD_HULL_TYPE, HullType.POWER.code)
         assertEquals(2, frames.size)
         assertEquals("0E EF FF 01 8E 3B 9F 6C 16 00 08 FF", hex(frames[0]))
-        assertEquals("0E EF FF 01 01 FF FF FF FF FF FF FF 00", hex(frames[1]))
+        assertEquals("0E EF FF 01 01 FF FF FF FF FF FF FF", hex(frames[1]))
     }
 }
