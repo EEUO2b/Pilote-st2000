@@ -713,7 +713,7 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         }
         val complete = n2kReassembler.feed(pgn, frame.copyOfRange(4, 12))
         if (complete != null) {
-            val update = Nmea2000Codec.decodePgn(complete.first, complete.second.toByteArray())
+            val update = Nmea2000Codec.decodePgn(complete.first, ByteArray(complete.second.size) { complete.second[it].toByte() })
             if (update != null) applyN2k(update, now)
             garminBridge.pushStatus(_ui.value, now)
         }
