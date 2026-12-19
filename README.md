@@ -21,6 +21,24 @@ passerelle, donc tout le reste fonctionne à l'identique — y compris le pont v
 Garmin, qui reçoit l'état simulé et dont les commandes agissent dessus. Idéal pour tester
 à terre. Rien n'est envoyé sur le bus SeaTalk tant que le mode démo est actif.
 
+## Piloter un Raymarine ACU-200 (NMEA 2000 / SeaTalkNG)
+
+Réglages → Configuration → « Activer le NMEA 2000 / SeaTalkNG » : toute la liaison passe en
+binaire NMEA 2000 (SeaTalkNG), le protocole d'un Raymarine Evolution (ACU-200), qui ne comprend
+pas le SeaTalk1. Les commandes du pilote partent en PGN 126208 « ISO Command » (voir
+`Nmea2000.kt`), et en réception l'appli lit des trames CAN brutes de 12 octets — fast-packet
+réassemblés. Sont décodés : PGN 127250 (cap), 130306 (vent), 128259 (vitesse sur l'eau), plus le
+**retour d'état du pilote Raymarine** d'après les définitions canboat (captures réelles EV-1/ACU) :
+65379 (mode Auto/Standby/Wind/Track), 65359 (cap compas du pilote), 65360 (cap visé), 127245
+(barre) et 126720 (datagrammes SeaTalk1 encapsulés, dont 0x84). La passerelle doit relayer les
+trames N2K brutes dans les deux sens (mode raw). En mode N2K, l'envoi libre du journal des trames
+attente une charge utile PGN 126208 en hex (ex. `01 86 11 07 F8`).
+
+Toujours dans Configuration, la section **« Bateau (envoyé à l'ACU-200) »** règle le **type de coque**
+et le **type de barre** : mémorisés et envoyés à l'ACU-200 en commandes de configuration (PGN 126720,
+id 0x6C, commandes 22 et 23 — valeurs canboat pour la coque, codes drive à valider sur le bateau) quand
+le mode NMEA 2000 est actif.
+
 ## Fonctions expérimentales
 
 - **Boutons de virement** (Réglages → Développeur) : ajoute « Vir. gauche » et « Vir. droite »
