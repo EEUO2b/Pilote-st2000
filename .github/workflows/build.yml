@@ -3,13 +3,16 @@ name: Build & Release APK
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-apk
+  # Une PR et un push sur main ne s'annulent pas entre eux.
+  group: build-apk-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -70,7 +73,9 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           ls -la PilotST2000-*.apk
 
+      # La release « latest » n'est publiée que sur push main (pas à chaque PR).
       - name: Publier la release « latest »
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
