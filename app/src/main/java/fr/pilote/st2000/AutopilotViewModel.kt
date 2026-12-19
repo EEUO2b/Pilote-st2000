@@ -654,6 +654,8 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
                     n = if (nmea.apparent) n.copy(windApparent = w) else n.copy(windTrue = w)
                 }
                 is WaterTempUpdate -> n = n.copy(waterTemp = nmea.celsius, waterTempAt = now)
+                // Jamais produit sur la voie texte ; traité dans applyN2k (voie N2K binaire).
+                is N2kPilotUpdate -> Unit
                 null -> Unit
             }
             // Vent apparent en SeaTalk brut : seulement si aucune phrase NMEA de vent n'est arrivée pour cette ligne.
