@@ -101,6 +101,8 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
     }
     val gpsSource by vm.gpsSource.collectAsState()
     val nmea2000 by vm.nmea2000.collectAsState()
+    val hullType by vm.hullType.collectAsState()
+    val driveType by vm.driveType.collectAsState()
     val locationGranted by vm.locationGranted.collectAsState()
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         vm.refreshPhoneGps()
@@ -290,6 +292,10 @@ fun AutopilotScreen(vm: AutopilotViewModel) {
             gpsSource = gpsSource,
             nmea2000 = nmea2000,
             onNmea2000 = vm::setNmea2000,
+            hullType = hullType,
+            onHullType = vm::setHullType,
+            driveType = driveType,
+            onDriveType = vm::setDriveType,
             onGpsSource = { source ->
                 vm.setGpsSource(source)
                 if (source == GpsSource.PHONE && !locationGranted) requestLocation()
@@ -1025,6 +1031,10 @@ private fun ConfigDialog(
     gpsSource: GpsSource,
     nmea2000: Boolean,
     onNmea2000: (Boolean) -> Unit,
+    hullType: Int,
+    onHullType: (Int) -> Unit,
+    driveType: Int,
+    onDriveType: (Int) -> Unit,
     onGpsSource: (GpsSource) -> Unit,
     locationGranted: Boolean,
     onRequestLocation: () -> Unit,
@@ -1106,6 +1116,34 @@ private fun ConfigDialog(
                     color = pal.inkDim,
                     fontSize = 13.sp,
                 )
+                HorizontalDivider(color = pal.bar)
+                SectionTitle("Bateau (envoyé à l'ACU-200)")
+                Text(
+                    "Type de coque et type de barre : mémorisés et envoyés à l'ACU-200 en commande de " +
+                        "configuration quand le mode NMEA 2000 est actif (sinon appliqués à l'activation).",
+                    color = pal.inkDim,
+                    fontSize = 13.sp,
+                )
+                Text("Type de coque", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                HullType.values().forEach { t ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onHullType(t.code) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = hullType == t.code, onClick = { onHullType(t.code) })
+                        Text(t.label, color = pal.ink, fontSize = 14.sp)
+                    }
+                }
+                Text("Type de barre", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                DriveType.values().forEach { t ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { onDriveType(t.code) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = driveType == t.code, onClick = { onDriveType(t.code) })
+                        Text(t.label, color = pal.ink, fontSize = 14.sp)
+                    }
+                }
 
                 HorizontalDivider(color = pal.bar)
                 SectionTitle("Source du GPS (vitesse et route fond)")

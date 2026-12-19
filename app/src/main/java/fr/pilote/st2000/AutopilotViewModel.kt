@@ -151,6 +151,37 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         _nmea2000.value = enabled
         _ui.update { it.copy(nmea2000 = enabled) }
         connect()
+        if (enabled) sendBoatConfig()
+    }
+
+    /**
+     * Réglage du bateau pour l'ACU-200 (Réglages → Configuration, section NMEA 2000) : type de
+     * coque et type de drive, persistés et envoyés comme commandes de configuration (PGN 126720,
+     * id 0x6C — voir Nmea2000Codec.configFrames) quand le mode NMEA 2000 est actif.
+     */
+    private val _hullType = MutableStateFlow(prefs.getInt("hullType", -1))
+    val hullType: StateFlow<Int> = _hullType
+    private val _driveType = MutableStateFlow(prefs.getInt("driveType", -1))
+    val driveType: StateFlow<Int> = _driveType
+
+    fun setHullType(code: Int) {
+        prefs.edit().putInt("hullType", code).apply()
+        _hullType.value = code
+        if (_nmea2000.value) transmitN2k("Type de coque", Nmea2000Codec.configFrames(Nmea2000Codec.CMD_HULL_TYPE, code))
+    }
+
+    fun setDriveType(code: Int) {
+        prefs.edit().putInt("driveType", code).apply()
+        _driveType.value = code
+        if (_nmea2000.value) transmitN2k("Type de barre", Nmea2000Codec.configFrames(Nmea2000Codec.CMD_DRIVE_TYPE, code))
+    }
+
+    /** Renvoie la configuration bateau mémorisée à l'ACU-200 (activation du mode N2K, reconnexion). */
+    private fun sendBoatConfig() {
+        val h = _hullType.value
+        if (h >= 0) transmitN2k("Type de coque", Nmea2000Codec.configFrames(Nmea2000Codec.CMD_HULL_TYPE, h))
+        val d = _driveType.value
+        if (d >= 0) transmitN2k("Type de barre", Nmea2000Codec.configFrames(Nmea2000Codec.CMD_DRIVE_TYPE, d))
     }
 
     private val phoneGps = PhoneGps(app) { gps -> _ui.update { it.copy(gps = gps) } }

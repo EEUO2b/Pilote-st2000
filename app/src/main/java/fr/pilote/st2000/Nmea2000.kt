@@ -48,15 +48,36 @@ object Nmea2000Codec {
      */
     fun commandPayload(cmd: PilotCommand): List<Int> = listOf(0x01) + cmd.datagram
 
-    /** Identifiant CAN 29 bits du PGN 126208 envoyé en destination globale (PS=0xFF). */
-    fun commandCanId(): Int {
-        val pf = (PGN_COMMAND shr 8) and 0xFF
-        val dp = (PGN_COMMAND shr 16) and 0x1
-        return (PRIORITY shl 26) or (dp shl 25) or (pf shl 16) or (0xFF shl 8) or SOURCE_ADDRESS
+    /** Identifiant CAN 29 bits d'un PGN envoyé en destination globale (PS=0xFF). */
+    fun canId(pgn: Int, ps: Int = 0xFF): Int {
+        val pf = (pgn shr 8) and 0xFF
+        val dp = (pgn shr 16) and 0x1
+        return (PRIORITY shl 26) or (dp shl 25) or (pf shl 16) or (ps shl 8) or SOURCE_ADDRESS
     }
+
+    /** Identifiant CAN 29 bits du PGN 126208 envoyé en destination globale (PS=0xFF). */
+    fun commandCanId(): Int = canId(PGN_COMMAND)
 
     /** Trames CAN 12 octets à émettre pour une commande pilote (voir [frames]). */
     fun commandFrames(cmd: PilotCommand): List<ByteArray> = frames(commandCanId(), commandPayload(cmd))
+
+    /** PGN 126720 « Seatalk1 » : transporte aussi les commandes de configuration du pilote (id 0x6C). */
+    const val PGN_SEATALK1 = 126720
+
+    /** Commandes de configuration du pilote (canboat SEATALK_COMMAND, id 0x6C dans le PGN 126720). */
+    const val CMD_HULL_TYPE = 22
+    const val CMD_DRIVE_TYPE = 23
+
+    /**
+     * Trames d'une commande de configuration du pilote (type de coque, type de drive…) : PGN 126720,
+     * charge `3B 9F 6C <commande> 00 <valeur> FF×8` — même layout que les messages de configuration
+     * diffusés par l'ACU (variante canboat « seatalk1PilotHullType »), envoyée comme les keystrokes.
+     * Reverse-engineering communautaire : à valider sur l'ACU-200.
+     */
+    fun configFrames(command: Int, value: Int): List<ByteArray> {
+        val payload = listOf(0x3B, 0x9F, 0x6C, command and 0xFF, 0x00, value and 0xFF) + List(8) { 0xFF }
+        return frames(canId(PGN_SEATALK1), payload)
+    }
 
     /**
      * Segmente [payload] en trames CAN de 12 octets (4 d'identifiant + 8 de données) pour
@@ -209,6 +230,37 @@ object Nmea2000Codec {
     private fun i16(d: ByteArray, off: Int): Int {
         val v = u16(d, off)
         return if (v > 32767) v - 65536 else v
+    }
+}
+
+/** Type de coque du bateau (valeurs canboat SEATALK_PILOT_HULL_TYPE, commande 0x6C/22). */
+enum class HullType(val label: String, val code: Int) {
+    SAIL("Voilier", 0),
+    SAIL_SLOW("Voilier (virage lent)", 1),
+    SAIL_CAT("Voilier catamaran", 2),
+    POWER_SLOW("Moteur (virage lent)", 3),
+    POWER_FAST("Moteur (virage rapide)", 4),
+    POWER("Moteur", 8);
+
+    companion object {
+        fun fromCode(code: Int): HullType? = values().firstOrNull { it.code == code }
+    }
+}
+
+/**
+ * Type de barre (commande 0x6C/23). Les codes numériques ne sont pas documentés publiquement :
+ * ordre du menu dockside du p70, À VALIDER sur l'ACU-200.
+ */
+enum class DriveType(val label: String, val code: Int) {
+    HYDRO_T1("Hydraulique Type 1", 0),
+    HYDRO_T2("Hydraulique Type 2", 1),
+    HYDRO_T3("Hydraulique Type 3", 2),
+    LINEAR("Mécanique linéaire", 3),
+    ROTARY("Mécanique rotatif", 4),
+    STERN("Stern drive I/O", 5);
+
+    companion object {
+        fun fromCode(code: Int): DriveType? = values().firstOrNull { it.code == code }
     }
 }
 

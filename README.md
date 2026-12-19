@@ -32,7 +32,12 @@ réassemblés. Sont décodés : PGN 127250 (cap), 130306 (vent), 128259 (vitesse
 65379 (mode Auto/Standby/Wind/Track), 65359 (cap compas du pilote), 65360 (cap visé), 127245
 (barre) et 126720 (datagrammes SeaTalk1 encapsulés, dont 0x84). La passerelle doit relayer les
 trames N2K brutes dans les deux sens (mode raw). En mode N2K, l'envoi libre du journal des trames
-attend une charge utile PGN 126208 en hex (ex. `01 86 11 07 F8`).
+attente une charge utile PGN 126208 en hex (ex. `01 86 11 07 F8`).
+
+Toujours dans Configuration, la section **« Bateau (envoyé à l'ACU-200) »** règle le **type de coque**
+et le **type de barre** : mémorisés et envoyés à l'ACU-200 en commandes de configuration (PGN 126720,
+id 0x6C, commandes 22 et 23 — valeurs canboat pour la coque, codes drive à valider sur le bateau) quand
+le mode NMEA 2000 est actif.
 
 ## Fonctions expérimentales
 

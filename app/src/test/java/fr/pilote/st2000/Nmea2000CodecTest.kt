@@ -147,4 +147,13 @@ class Nmea2000CodecTest {
         val u = Nmea2000Codec.decodePgn(127245, byteArrayOf(0xFF.toByte(), 0x07, 0xFF.toByte(), 0x7F.toByte(), 0x4B, 0x18, 0xFF.toByte(), 0xFF.toByte())) as N2kPilotUpdate
         assertEquals(36, u.rudder)
     }
+
+    @Test
+    fun configFramesAreFastPacketOnPgn126720() {
+        // PGN 126720 = 0x1EF00 (PDU1, PF=0xEF) ; charge 14 octets → 2 trames fast-packet.
+        val frames = Nmea2000Codec.configFrames(Nmea2000Codec.CMD_HULL_TYPE, HullType.POWER.code)
+        assertEquals(2, frames.size)
+        assertEquals("0E EF FF 01 8E 3B 9F 6C 16 00 08 FF", hex(frames[0]))
+        assertEquals("0E EF FF 01 01 FF FF FF FF FF FF FF 00", hex(frames[1]))
+    }
 }
