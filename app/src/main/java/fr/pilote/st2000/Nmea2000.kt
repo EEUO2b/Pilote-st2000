@@ -56,7 +56,7 @@ object Nmea2000Codec {
         return if (data.size <= 8) {
             val f = ByteArray(12)
             System.arraycopy(id, 0, f, 0, 4)
-            for (i in data.indices) f[4 + i] = data[i]
+            for (i in data.indices) f[4 + i] = data[i].toByte()
             listOf(f)
         } else {
             // Fast-packet : premier octet de données = 0x80 | taille, puis compteur 1, 2, 3…
@@ -68,7 +68,7 @@ object Nmea2000Codec {
                 System.arraycopy(id, 0, f, 0, 4)
                 f[4] = (if (offset == 0) 0x80 or data.size else seq++ and 0x0F).toByte()
                 val n = minOf(7, data.size - offset)
-                for (i in 0 until n) f[5 + i] = data[offset + i]
+                for (i in 0 until n) f[5 + i] = data[offset + i].toByte()
                 out.add(f)
                 offset += n
             }

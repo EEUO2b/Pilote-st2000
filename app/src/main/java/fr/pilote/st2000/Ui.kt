@@ -1097,7 +1097,7 @@ private fun ConfigDialog(
                 }
                 Text(
                     "Envoie les commandes en trames binaires NMEA 2000 (PGN 126208) au lieu des " +
-                        "phrases $STALK : c'est le protocole d'un Raymarine Evolution (ACU-200), qui ne " +
+                        "phrases \$STALK : c'est le protocole d'un Raymarine Evolution (ACU-200), qui ne " +
                         "comprend pas le SeaTalk1. La passerelle doit relayer les trames N2K brutes vers " +
                         "le bus (mode raw). L'affichage (cap, GPS, vent) continue de venir des phrases " +
                         "texte reçues. S'applique immédiatement, indépendamment d'« Enregistrer ».",
