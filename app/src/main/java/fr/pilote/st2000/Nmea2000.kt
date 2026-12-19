@@ -1,5 +1,18 @@
 package fr.pilote.st2000
 
+import kotlin.math.roundToInt
+
+/**
+ * État partiel du pilote reçu en NMEA 2000 (PGN propriétaires Raymarine ou standard) :
+ * chaque PGN ne porte qu'une partie de l'état, le ViewModel les fusionne dans un [PilotFrame].
+ */
+data class N2kPilotUpdate(
+    val heading: Int? = null,
+    val target: Int? = null,
+    val mode: PilotMode? = null,
+    val rudder: Int? = null,
+) : NmeaUpdate
+
 /**
  * Commandes NMEA 2000 pour un pilote Raymarine Evolution (ACU-100/200/300/400).
  *
@@ -117,13 +130,25 @@ object Nmea2000Codec {
     private fun u16(d: ByteArray, off: Int): Int =
         (d[off].toInt() and 0xFF) or ((d[off + 1].toInt() and 0xFF) shl 8)
 
+    private fun angleDeg(raw: Int): Double = Math.toDegrees(raw * 0.0001).mod(360.0)
+
     /**
-     * Décode les PGN reçus utiles à l'affichage (le mode du pilote Raymarine passe par des PGN
-     * propriétaires non documentés ici — à compléter si besoin après relevé sur le bus) :
+     * Décode les PGN reçus utiles à l'affichage. Sources : définitions canboat (Apache-2.0,
+     * reverse-engineering de captures réelles EV-1/ACU, github.com/canboat/canboat database/pgns)
+     * pour les PGN propriétaires Raymarine, spécification NMEA 2000 pour les standard :
      *  - 127250 « Vessel Heading » : [0]=SID, [1..2]=cap en rad (0,0001), [7]=référence (0=vrai, 1=magn.)
      *  - 130306 « Wind Data »      : [0]=SID, [1..2]=vitesse en m/s (0,01), [3..4]=angle en rad (0,0001),
      *                                [5]=référence (2=apparent, sinon réel)
      *  - 128259 « Speed »          : [0]=SID, [1..2]=vitesse sur l'eau en m/s (0,01) → SOG de secours
+     *  - 65379 « Seatalk: Pilot Mode » (Raymarine) : [2..3]=mode u16 (0x0000=Standby, 0x0040=Auto,
+     *                                0x0100=Wind, 0x0180/0x0181=Track)
+     *  - 65359 « Seatalk: Pilot Heading » : [2]=SID, [3..4]=cap vrai, [5..6]=cap magn. (rad, 0,0001 ;
+     *                                0xFFFF = inconnu) — cap compas du pilote
+     *  - 65360 « Seatalk: Pilot Locked Heading » : idem, cap verrouillé (cap visé)
+     *  - 126720 « Seatalk1 … » (Fast) : [2]=0xF0, puis à partir de [4] un datagramme SeaTalk1 brut
+     *                                (0x84 = état pilote, 0x9C = cap + barre) — décodé par SeaTalkCodec
+     *  - 127245 « Rudder » : [4..5]=position de barre i16 (rad, 0,0001 ; 0x7FFF = inconnu),
+     *                                sinon [2..3]=angle ordonné
      */
     fun decodePgn(pgn: Int, data: ByteArray): NmeaUpdate? = when (pgn) {
         127250 -> if (data.size >= 8) {
@@ -137,7 +162,53 @@ object Nmea2000Codec {
         128259 -> if (data.size >= 3) {
             GpsUpdate(cog = null, sog = u16(data, 1) * 0.01 * 1.943844, valid = true)
         } else null
+        65379 -> if (data.size >= 4) {
+            when (u16(data, 2)) {
+                0x0000 -> N2kPilotUpdate(mode = PilotMode.STANDBY)
+                0x0040 -> N2kPilotUpdate(mode = PilotMode.AUTO)
+                0x0100 -> N2kPilotUpdate(mode = PilotMode.VANE)
+                0x0180, 0x0181 -> N2kPilotUpdate(mode = PilotMode.TRACK)
+                else -> null
+            }
+        } else null
+        65359 -> if (data.size >= 7) {
+            val magnetic = u16(data, 5)
+            val true_ = u16(data, 3)
+            val raw = if (magnetic != 0xFFFF) magnetic else if (true_ != 0xFFFF) true_ else null
+            raw?.let { N2kPilotUpdate(heading = angleDeg(it).roundToInt() % 360) }
+        } else null
+        65360 -> if (data.size >= 7) {
+            val magnetic = u16(data, 5)
+            val true_ = u16(data, 3)
+            val raw = if (magnetic != 0xFFFF) magnetic else if (true_ != 0xFFFF) true_ else null
+            raw?.let { N2kPilotUpdate(target = angleDeg(it).roundToInt() % 360) }
+        } else null
+        126720 -> if (data.size >= 5 && (data[2].toInt() and 0xFF) == 0xF0) {
+            // Datagramme SeaTalk1 encapsulé à partir de l'octet 4 (ex. 84 = état pilote, 9C = cap+barre).
+            val stalk = data.copyOfRange(4, data.size).map { it.toInt() and 0xFF }
+            when (stalk.firstOrNull()) {
+                0x84 -> SeaTalkCodec.decodePilotFrame(stalk)?.let {
+                    N2kPilotUpdate(heading = it.heading, target = it.target, mode = it.mode, rudder = it.rudder)
+                }
+                0x9C -> {
+                    val h = SeaTalkCodec.decodeHeading9C(stalk)
+                    val r = stalk.getOrNull(3)?.let { if (it > 127) it - 256 else it }
+                    if (h != null || r != null) N2kPilotUpdate(heading = h, rudder = r) else null
+                }
+                else -> null
+            }
+        } else null
+        127245 -> if (data.size >= 6) {
+            var raw = i16(data, 4)
+            if (raw == 0x7FFF) raw = i16(data, 2)
+            if (raw != 0x7FFF) N2kPilotUpdate(rudder = (Math.toDegrees(raw * 0.0001)).roundToInt()) else null
+        } else null
         else -> null
+    }
+
+    private fun i16(d: ByteArray, off: Int): Int {
+        val v = u16(d, off)
+        return if (v > 32767) v - 65536 else v
     }
 }
 

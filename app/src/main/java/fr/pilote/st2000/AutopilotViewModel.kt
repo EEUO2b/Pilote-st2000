@@ -176,6 +176,9 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
     /** Reassembly des fast-packet N2K reçus (une seule liaison à la fois, donc un seul flux). */
     private val n2kReassembler = FastPacketReassembler()
 
+    /** Dernier état pilote connu reçu en N2K (les PGN 65379/65359/65360/126720/127245 sont partiels). */
+    private var n2kPilot = N2kPilotUpdate()
+
     @Volatile
     private var tcpSocket: Socket? = null
 
@@ -457,6 +460,7 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
         stopTransport()
         n2kReassembler.reset()
+        n2kPilot = N2kPilotUpdate()
 
         if (_demo.value) {
             // Mode démo : pas de socket, le simulateur injecte les trames via handleLine().
@@ -727,6 +731,27 @@ class AutopilotViewModel(app: Application) : AndroidViewModel(app) {
                     n = if (nmea.apparent) n.copy(windApparent = w) else n.copy(windTrue = w)
                 }
                 is WaterTempUpdate -> n = n.copy(waterTemp = nmea.celsius, waterTempAt = now)
+                is N2kPilotUpdate -> {
+                    // Fusionne les morceaux d'état pilote reçus en N2K (mode, cap, cap visé, barre).
+                    n2kPilot = N2kPilotUpdate(
+                        heading = nmea.heading ?: n2kPilot.heading,
+                        target = nmea.target ?: n2kPilot.target,
+                        mode = nmea.mode ?: n2kPilot.mode,
+                        rudder = nmea.rudder ?: n2kPilot.rudder,
+                    )
+                    n = n.copy(
+                        frame = PilotFrame(
+                            heading = n2kPilot.heading ?: 0,
+                            target = n2kPilot.target ?: 0,
+                            mode = n2kPilot.mode ?: PilotMode.STANDBY,
+                            rudder = n2kPilot.rudder ?: 0,
+                        ),
+                        lastFrameAt = now,
+                    )
+                    if (nmea.heading != null) {
+                        n = n.copy(compass = nmea.heading, compassKind = CompassKind.PILOT, compassAt = now)
+                    }
+                }
             }
             // Vent réel calculé si aucune valeur directe récente, comme pour le vent NMEA texte.
             val currentTrue = n.windTrue

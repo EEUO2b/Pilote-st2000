@@ -27,10 +27,12 @@ Réglages → Configuration → « Activer le NMEA 2000 / SeaTalkNG » : toute l
 binaire NMEA 2000 (SeaTalkNG), le protocole d'un Raymarine Evolution (ACU-200), qui ne comprend
 pas le SeaTalk1. Les commandes du pilote partent en PGN 126208 « ISO Command » (voir
 `Nmea2000.kt`), et en réception l'appli lit des trames CAN brutes de 12 octets — fast-packet
-réassemblés — dont les PGN 127250 (cap), 130306 (vent) et 128259 (vitesse sur l'eau) alimentent
-directement l'affichage et la montre Garmin. La passerelle doit relayer les trames N2K brutes dans
-les deux sens (mode raw). En mode N2K, l'envoi libre du journal des trames attend une charge utile
-PGN 126208 en hex (ex. `01 86 11 07 F8`).
+réassemblés. Sont décodés : PGN 127250 (cap), 130306 (vent), 128259 (vitesse sur l'eau), plus le
+**retour d'état du pilote Raymarine** d'après les définitions canboat (captures réelles EV-1/ACU) :
+65379 (mode Auto/Standby/Wind/Track), 65359 (cap compas du pilote), 65360 (cap visé), 127245
+(barre) et 126720 (datagrammes SeaTalk1 encapsulés, dont 0x84). La passerelle doit relayer les
+trames N2K brutes dans les deux sens (mode raw). En mode N2K, l'envoi libre du journal des trames
+attend une charge utile PGN 126208 en hex (ex. `01 86 11 07 F8`).
 
 ## Fonctions expérimentales
 

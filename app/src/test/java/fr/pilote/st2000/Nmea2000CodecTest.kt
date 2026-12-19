@@ -102,4 +102,49 @@ class Nmea2000CodecTest {
         assertNull(r.feed(130306, byteArrayOf(0x89.toByte(), 1, 2, 3, 4, 5, 6, 7)))
         assertEquals(130306 to listOf(1, 2, 3, 4, 5, 6, 7, 8, 9), r.feed(130306, byteArrayOf(1, 8, 9, 0, 0, 0, 0, 0)))
     }
+
+    // --- Retour d'état du pilote Raymarine (définitions canboat, captures EV-1) ---
+
+    @Test
+    fun decodePilotModePgn65379() {
+        fun mode(b2: Int, b3: Int) = (Nmea2000Codec.decodePgn(65379, byteArrayOf(0x3B, 0x9F.toByte(), b2.toByte(), b3.toByte(), 0, 0, 2, 0xFF.toByte())) as N2kPilotUpdate).mode
+        assertEquals(PilotMode.STANDBY, mode(0x00, 0x00))
+        assertEquals(PilotMode.AUTO, mode(0x40, 0x00))
+        assertEquals(PilotMode.VANE, mode(0x00, 0x01))
+        assertEquals(PilotMode.TRACK, mode(0x80, 0x01))
+    }
+
+    @Test
+    fun decodePilotHeadingPgn65359() {
+        // cap magnétique 0x5A71 x 0,0001 rad = 2,3153 rad ≈ 132,65° ; cap vrai inconnu (0xFFFF)
+        val u = Nmea2000Codec.decodePgn(65359, byteArrayOf(0x3B, 0x9F.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x71, 0x5A.toByte(), 0xFF.toByte())) as N2kPilotUpdate
+        assertEquals(133, u.heading)
+    }
+
+    @Test
+    fun decodeLockedHeadingPgn65360() {
+        // cap verrouillé 0x490E x 0,0001 rad = 1,8702 rad ≈ 107,17°
+        val u = Nmea2000Codec.decodePgn(65360, byteArrayOf(0x3B, 0x9F.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x0E, 0x49, 0xFF.toByte())) as N2kPilotUpdate
+        assertEquals(107, u.target)
+    }
+
+    @Test
+    fun decodeSeatalkDatagramPgn126720() {
+        // Capture canboat (candumpSample3) : datagramme 84 encapsulé → cap 133, visé 132, Standby, barre -5°
+        val u = Nmea2000Codec.decodePgn(
+            126720,
+            byteArrayOf(0x3B, 0x9F.toByte(), 0xF0.toByte(), 0x81.toByte(), 0x84.toByte(), 0x56, 0x55, 0x55, 0x40, 0x00, 0xFB.toByte(), 0x02, 0x05)
+        ) as N2kPilotUpdate
+        assertEquals(133, u.heading)
+        assertEquals(132, u.target)
+        assertEquals(PilotMode.STANDBY, u.mode)
+        assertEquals(-5, u.rudder)
+    }
+
+    @Test
+    fun decodeRudderPgn127245() {
+        // position 0x184B x 0,0001 rad = 0,6219 rad ≈ 35,63°
+        val u = Nmea2000Codec.decodePgn(127245, byteArrayOf(0xFF.toByte(), 0x07, 0xFF.toByte(), 0x7F.toByte(), 0x4B, 0x18, 0xFF.toByte(), 0xFF.toByte())) as N2kPilotUpdate
+        assertEquals(36, u.rudder)
+    }
 }
